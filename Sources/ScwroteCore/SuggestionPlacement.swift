@@ -89,15 +89,16 @@ public enum SuggestionPlacement {
     }
 
     /// Where the source span breaks a line after its k-th word, the replacement
-    /// breaks after its min(k, word count)-th word, with the source's line
-    /// break and the next line's indentation. No break is added after the
+    /// breaks after its min(k, word count)-th word, with the source's whole
+    /// whitespace run there: trailing spaces (a markdown hard break), the line
+    /// break itself and the next line's indentation. No break is added after the
     /// replacement's last word. Without line breaks in the span, the
     /// replacement is returned as given.
     static func restoringLineBreaks(in replacement: String, from source: String) -> String {
         let breaks = tokens(source).enumerated().compactMap { i, token -> (afterWord: Int, text: String)? in
-            guard token.isSpace, let newline = token.text.firstIndex(where: \.isNewline) else { return nil }
+            guard token.isSpace, token.text.contains(where: \.isNewline) else { return nil }
             // Tokens alternate, starting with a word: the space at index i follows word (i + 1) / 2.
-            return ((i + 1) / 2, String(token.text[newline...]))
+            return ((i + 1) / 2, token.text)
         }
         guard !breaks.isEmpty else { return replacement }
 

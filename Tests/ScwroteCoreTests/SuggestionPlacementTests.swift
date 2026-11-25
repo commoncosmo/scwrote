@@ -113,6 +113,8 @@ struct SuggestionPlacementTests {
         // CRLF and blank lines are kept as the source has them.
         #expect(replaced("a b\r\nc d", "a b c d", "a B c d") == "a B\r\nc d")
         #expect(replaced("a b\n\nc d", "a b c d", "a B c d") == "a B\n\nc d")
+        // A markdown hard break (trailing spaces before the newline) is kept.
+        #expect(replaced("a b  \nc d", "a b c d", "a B c d") == "a B  \nc d")
         // Without line breaks in the source, the replacement is used as given.
         #expect(replaced("a b c d", "a b c d", "a B\nc d") == "a B\nc d")
     }
