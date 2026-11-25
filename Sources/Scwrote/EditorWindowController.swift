@@ -84,6 +84,21 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     var quickOpenRanked: QuickOpenRanked?
     var quickOpenGeneration = 0
     var quickOpenSelectsTop = false
+    /// Cmd+Shift+P (see EditorWindowController+Proofread): the panel, which
+    /// holds the preview pane's place while there is one; what it shows; the
+    /// buffer proofread; the run (reading nvim, choosing the model, then the
+    /// model's replies); a count naming the latest run, so an older one's
+    /// events and answers never land; whether an accept is with nvim now;
+    /// a problem outside the run to show (nvim refusing an edit); and whether
+    /// the preview pane was shown before the panel came, for Done.
+    var proofreadView: ProofreadPaneView?
+    var proofreadState: ProofreadState?
+    var proofreadBuffer = 0
+    var proofreadTask: Task<Void, Never>?
+    var proofreadGeneration = 0
+    var isApplyingProofread = false
+    var proofreadNote: String?
+    var previewShownBeforeProofread = false
 
     /// Reopening the folder where it was left (see
     /// EditorWindowController+Session): its saved session; the lock that
@@ -227,7 +242,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Cmd+2 (View menu): show the preview and go to it, go to it, or hide it
-    /// (also when the window has no room to show it).
+    /// (also when the window has no room to show it). While proofreading the
+    /// pane holds the panel, which hides and comes back the same way.
     @objc func togglePreview(_: Any?) {
         closePrompt()
         closeOverlay()
@@ -265,23 +281,26 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         case .search: toggleSearch(nil)
         case .quickOpen: toggleQuickOpen(nil)
         case .settings: NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
+        case .proofread: proofread(nil)
         }
     }
 
     /// Applies a layout change. The keyboard never goes to a pane the window
     /// has no room for. A browser that just appeared opens on the file being
-    /// edited; a preview that just appeared catches up with nvim; coming back
-    /// to the editor points the preview back at nvim's buffer and cursor
-    /// (being sent there because a pane gave way doesn't count).
+    /// edited; a preview that just appeared catches up with nvim (one under
+    /// the proofreading panel counts as hidden); coming back to the editor
+    /// points the preview back at nvim's buffer and cursor (being sent there
+    /// because a pane gave way doesn't count).
     func change(_ update: (inout PaneLayout) -> Void) {
         let old = panes
+        let wasPreviewVisible = isPreviewVisible
         update(&panes)
         let returnsToEditor = old.focus != .editor && panes.focus == .editor
         if layoutView.gaveWay(for: panes).contains(panes.focus) { panes.paneGaveWay(panes.focus) }
         applyPanes()
         if old.mode == .editorOnly, panes.mode != .editorOnly { revealCurrentFile() }
-        if !old.isPreviewShown, panes.isPreviewShown { previewAppeared() }
-        if old.isPreviewShown, !panes.isPreviewShown { previewDisappeared() }
+        if !wasPreviewVisible, isPreviewVisible { previewAppeared() }
+        if wasPreviewVisible, !isPreviewVisible { previewDisappeared() }
         if returnsToEditor { previewReturnedToEditor() }
     }
 
@@ -295,7 +314,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             switch panes.focus {
             case .browser: browserView
             case .editor: terminalView
-            case .preview: previewView
+            case .preview: layoutView.rightPaneView
             }
         }
         if window?.firstResponder !== focused { window?.makeFirstResponder(focused) }
@@ -391,6 +410,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         searchView?.theme = theme
         quickOpenView?.theme = theme
         previewView.theme = theme
+        proofreadView?.theme = theme
     }
 
     // MARK: - Appearance mode
@@ -461,7 +481,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             folderFiles?.invalidate()
             if isSearchOpen || isQuickOpenOpen { folderFiles?.prepare() }
             if case .viewOnly = previewState.target {
-                if panes.isPreviewShown { previewView.reloadFromDisk() } else { isPreviewOutOfDate = true }
+                if isPreviewVisible { previewView.reloadFromDisk() } else { isPreviewOutOfDate = true }
             }
         }
     }
@@ -511,6 +531,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         watcher?.stop()
         stopSearch()
         stopQuickOpen()
+        proofreadTask?.cancel()
         previewEvents.stop()
         onClose?()
     }
@@ -522,7 +543,7 @@ extension EditorWindowController: NSMenuItemValidation {
             item.title = panes.isPinned ? "Unpin File Browser" : "Pin File Browser"
         }
         if item.action == #selector(loadRemoteContent(_:)) {
-            return panes.isPreviewShown && previewView.hasBlockedRemoteContent
+            return isPreviewVisible && previewView.hasBlockedRemoteContent
         }
         return true
     }
@@ -556,7 +577,7 @@ extension EditorWindowController: TerminalSurfaceTitleDelegate, TerminalSurfaceC
 }
 
 /// Catches the window's own keys (`WindowShortcut`: Cmd+1, Cmd+Shift+1,
-/// Cmd+2, Cmd+[, Cmd+], Cmd+Shift+F, Cmd+Shift+O, Cmd+,) before the terminal
+/// Cmd+2, Cmd+[, Cmd+], Cmd+Shift+F, Cmd+Shift+O, Cmd+Shift+P, Cmd+,) before the terminal
 /// sees them: Ghostty binds Cmd+digit to tabs, Cmd+[ / Cmd+] to splits, neither
 /// of which scwrote has, and Cmd+, to opening its own config.
 @MainActor

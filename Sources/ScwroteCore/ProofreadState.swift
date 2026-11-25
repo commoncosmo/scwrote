@@ -12,6 +12,8 @@ public enum ProofreadEvent: Equatable, Sendable {
     /// The user cancelled the run (Esc while it is going).
     case cancel
     case moveDown, moveUp, accept, skip, acceptAll
+    /// The user picked the item at this index in `items` (a click).
+    case select(Int)
     /// The window made these suggestions' edits.
     case accepted(ids: [Int])
     /// The window couldn't find these suggestions' text again.
@@ -44,7 +46,8 @@ public struct ProofreadState: Equatable, Sendable {
         /// The message to show.
         case failed(String)
 
-        var isRunning: Bool {
+        /// A part is being proofread: Esc and Cancel stop it.
+        public var isRunning: Bool {
             switch self {
             case .thinking, .running: true
             case .needsSetup, .finished, .cancelled, .failed: false
@@ -117,6 +120,9 @@ public struct ProofreadState: Equatable, Sendable {
 
         case .moveUp:
             return select(selected.map { max($0 - 1, 0) } ?? 0)
+
+        case .select(let index):
+            return select(index)
 
         case .accept:
             guard let selected, [.pending, .skipped].contains(items[selected].status) else { return .none }

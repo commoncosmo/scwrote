@@ -7,14 +7,19 @@ import ScwroteCore
 ///       plain characters go to the browser; <CR>, <Esc>, <Up>, <Down>,
 ///       <Left>, <Right>, <C-d>, <C-u> are browser keys. While an overlay
 ///       (search, quick open) is open, plain characters, <CR>, <Esc>, <Up>
-///       and <Down> go to it instead. While the Settings window is open,
+///       and <Down> go to it instead; so they do while the proofreading
+///       panel has the keyboard. <P-cancel>, <P-settings> and <P-done>
+///       click the panel's Cancel, Open AI Settings and Done buttons.
+///       <Sleep> waits 5 s more (for a model's reply); <Snap> saves a
+///       picture now, at the snapshot path with -1, -2, … before .png.
+///       While the Settings window is open,
 ///       plain characters, <Tab>, <CR> and the keys below without
 ///       modifiers (<BS>, <Del>, <Home>, <End>, <K-…>) are typed into it instead,
 ///       into whatever has its focus. With nothing focused there (the window
 ///       never became key), focus first moves to its first control, and a
 ///       <Tab> does only that. The window's own keys, <D-1> (Cmd+1),
 ///       <D-S-1>, <D-2>, <D-[>, <D-]>, <D-S-f> (search), <D-S-o> (quick
-///       open) and <D-,> (Settings), are posted as real key events to
+///       open), <D-S-p> (proofread) and <D-,> (Settings), are posted as real key events to
 ///       whichever window has the keyboard, so they take the path a
 ///       keyboard's would; so are <D-w> (close), <D-S-.> (quick open's hidden files
 ///       toggle), <C-q> (search's send to quickfix), <S-R> (Shift+R),
@@ -60,6 +65,7 @@ extension EditorWindowController {
                 NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
             }
             var held: (keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags)?
+            var snaps = 0
             for key in keys {
                 if case .repeatLast = key {
                     if let held { post(.keyDown, held.keyCode, held.characters, held.modifiers, isARepeat: true) }
@@ -73,6 +79,8 @@ extension EditorWindowController {
                         Self.typeKey(typed.keyCode, typed.characters, into: settings)
                     } else if let overlay = layoutView.overlay as? OverlayKeyTarget {
                         overlay.press(Self.searchKey(for: browserKey))
+                    } else if let panel = proofreadView, window?.firstResponder === panel {
+                        panel.press(browserKey)
                     } else {
                         browserView.press(browserKey)
                     }
@@ -82,6 +90,13 @@ extension EditorWindowController {
                     post(.keyDown, keyCode, characters, modifiers)
                     held = (keyCode, characters, modifiers)
                 case let .nvim(text): _ = try? await nvimCall { try $0.request("nvim_input", [.string(text)]) }
+                case let .proofreadButton(name): pressProofreadButton(name)
+                case .sleep: try? await Task.sleep(for: .seconds(5))
+                case .snap:
+                    snaps += 1
+                    if let snapshot {
+                        await saveSnapshot(to: (snapshot as NSString).deletingPathExtension + "-\(snaps).png")
+                    }
                 case .repeatLast: break
                 }
                 try? await Task.sleep(for: .milliseconds(400))
@@ -102,6 +117,10 @@ extension EditorWindowController {
         case nvim(String)
         /// The last posted key again, as a key repeat.
         case repeatLast
+        /// A click on one of the proofreading panel's buttons.
+        case proofreadButton(String)
+        /// A longer wait; a picture saved now.
+        case sleep, snap
     }
 
     /// Posts a key press or release to the app's event queue, for the window
@@ -191,6 +210,9 @@ extension EditorWindowController {
             "<D-[>": .keyboard(33, "[", [.command]), "<D-]>": .keyboard(30, "]", [.command]),
             "<D-S-f>": .keyboard(3, "F", [.command, .shift]),
             "<D-S-o>": .keyboard(31, "O", [.command, .shift]),
+            "<D-S-p>": .keyboard(35, "P", [.command, .shift]),
+            "<P-cancel>": .proofreadButton("cancel"), "<P-settings>": .proofreadButton("settings"),
+            "<P-done>": .proofreadButton("done"), "<Sleep>": .sleep, "<Snap>": .snap,
             "<D-,>": .keyboard(43, ",", [.command]), "<D-w>": .keyboard(13, "w", [.command]),
             "<D-S-.>": .keyboard(47, ">", [.command, .shift]),
             "<S-R>": .keyboard(15, "R", [.shift]),
@@ -222,7 +244,8 @@ extension EditorWindowController {
 
     /// The terminal draws with Metal, so it is captured through its own
     /// snapshot API, the preview through its own (for its web views) and the
-    /// browser and search overlay through ordinary view caching.
+    /// browser, the proofreading panel and search overlay through ordinary
+    /// view caching.
     private func saveSnapshot(to path: String) async {
         let preview = previewView.isHidden ? nil : await previewView.snapshot()
         let size = layoutView.bounds.size
@@ -243,6 +266,10 @@ extension EditorWindowController {
         }
         if let preview {
             preview.draw(in: layoutView.convert(previewView.bounds, from: previewView))
+        }
+        if let panel = proofreadView, !panel.isHidden, let rep = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) {
+            panel.cacheDisplay(in: panel.bounds, to: rep)
+            rep.draw(in: layoutView.convert(panel.bounds, from: panel))
         }
         layoutView.dividerColor.setFill()
         for divider in layoutView.dividerRects { divider.fill() }

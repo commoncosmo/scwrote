@@ -445,3 +445,26 @@ public enum ProofreadParts {
         return nil
     }
 }
+
+extension ProofreadParts {
+    /// The parts of what nvim gave: only the selection if there is one, else
+    /// the whole buffer; markdown when the file's extension is `.md` or
+    /// `.markdown`. Offsets are always into the whole buffer's text, so
+    /// suggestions placed in a selection's parts land in the buffer.
+    public static func cut(_ source: ProofreadSource, budget: Int) -> [ProofreadPart] {
+        let ext = (source.path as NSString).pathExtension.lowercased()
+        let isMarkdown = ext == "md" || ext == "markdown"
+        guard let selection = source.selection else {
+            return cut(source.text, isMarkdown: isMarkdown, budget: budget)
+        }
+        let text = source.text
+        let length = text.utf16.count
+        let lower = min(max(selection.lowerBound, 0), length)
+        let upper = min(max(selection.upperBound, lower), length)
+        let selected = text[String.Index(utf16Offset: lower, in: text) ..< String.Index(utf16Offset: upper, in: text)]
+        let shift = text.utf16.distance(from: text.startIndex, to: selected.startIndex)
+        return cut(String(selected), isMarkdown: isMarkdown, budget: budget).map {
+            ProofreadPart(text: $0.text, startOffset: $0.startOffset + shift, protectedOffsets: $0.protectedOffsets)
+        }
+    }
+}

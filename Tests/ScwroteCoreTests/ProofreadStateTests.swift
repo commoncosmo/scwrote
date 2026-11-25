@@ -35,6 +35,20 @@ struct ProofreadStateTests {
         #expect(state.statusLine == "12 suggestions, 3 accepted")
     }
 
+    /// A click on a row selects it, and nvim's cursor goes there.
+    @Test func selectPicksARow() {
+        var state = running()
+        #expect(state.apply(.select(1)) == .none) // no rows yet
+        _ = state.apply(.placed((1...3).map(suggestion), dropped: 0))
+        #expect(state.apply(.select(2)) == .showSuggestion(suggestion(3)))
+        #expect(state.selected == 2)
+        #expect(state.apply(.select(2)) == .none)
+        #expect(state.apply(.select(3)) == .none)
+        #expect(state.apply(.select(-1)) == .none)
+        #expect(state.selected == 2)
+        #expect(state.apply(.accept) == .applyEdits([suggestion(3)]))
+    }
+
     @Test func noSuggestionsLine() {
         var state = running()
         _ = state.apply(.placed([], dropped: 0))

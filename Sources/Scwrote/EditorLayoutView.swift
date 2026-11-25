@@ -3,7 +3,8 @@ import ScwroteCore
 
 /// Lays out the file browser, the editor and the preview for a `PaneLayout`
 /// (browser | editor | preview, spans from `PaneFrames`), with a draggable
-/// divider beside each side pane.
+/// divider beside each side pane. The preview's span holds the proofreading
+/// panel instead while there is one.
 ///
 /// In browser-only mode the browser covers the editor instead of replacing
 /// it: the terminal keeps its full size underneath, so nvim runs normally and
@@ -25,6 +26,20 @@ final class EditorLayoutView: NSView {
     var onGaveWay: ((Set<PaneLayout.Pane>) -> Void)?
 
     var dividerColor: NSColor { didSet { needsDisplay = true } }
+    /// The proofreading panel, or nil. While set it takes the preview's
+    /// place (`PaneLayout.Pane.preview` stands for whichever is there), and
+    /// the preview is hidden beneath it.
+    var proofreadView: NSView? {
+        didSet {
+            guard proofreadView !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            if let proofreadView { addSubview(proofreadView, positioned: .above, relativeTo: previewView) }
+            needsLayout = true
+        }
+    }
+
+    /// What fills the preview's span: the panel if there is one, else the preview.
+    var rightPaneView: NSView { proofreadView ?? previewView }
     /// A view over all the panes (the search overlay), or nil. The panes stay
     /// as they are beneath it, and its clicks never grab a divider.
     var overlay: NSView? {
@@ -89,8 +104,10 @@ final class EditorLayoutView: NSView {
         editorView.frame = panes.mode == .browserOnly ? bounds : rect(frames.editor)
         browserView.isHidden = frames.browser == nil
         if let browser = frames.browser { browserView.frame = rect(browser) }
-        previewView.isHidden = frames.preview == nil
-        if let preview = frames.preview { previewView.frame = rect(preview) }
+        let right = rightPaneView
+        previewView.isHidden = right !== previewView || frames.preview == nil
+        right.isHidden = frames.preview == nil
+        if let preview = frames.preview { right.frame = rect(preview) }
         overlay?.frame = bounds
         if frames != previous {
             needsDisplay = true

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ScwroteCore
 
@@ -156,5 +157,55 @@ struct ProofreadPartsContainerTests {
         let code = "Text.\n\n    let x = 1\n\nMore."
         let b = ProofreadParts.cut(code, isMarkdown: true, budget: 1000)
         #expect(b.allSatisfy { !$0.text.contains("let x") })
+    }
+}
+
+/// Parts of what nvim gave: the whole buffer, or only the selection, always
+/// in whole-buffer offsets; markdown by the file's extension.
+struct ProofreadSourcePartsTests {
+    private func source(_ text: String, path: String = "/n/notes.md", selection: Range<Int>? = nil) -> ProofreadSource {
+        ProofreadSource(buffer: 1, path: path, text: text, selection: selection)
+    }
+
+    @Test func wholeBufferWithoutASelection() {
+        let parts = ProofreadParts.cut(source("One.\n\nTwo."), budget: 100)
+        #expect(parts.map(\.text) == ["One.\n\nTwo."])
+        #expect(parts.map(\.startOffset) == [0])
+    }
+
+    /// The selection's offsets count UTF-16 units: "é" and "—" take one each,
+    /// the emoji two.
+    @Test func onlyTheSelectionInBufferOffsets() {
+        let text = "Café — 👍 first.\n\nSecond para.\n\nThird para."
+        let start = (text as NSString).range(of: "Second").location
+        let end = (text as NSString).range(of: "Third para.").upperBound
+        let parts = ProofreadParts.cut(source(text, selection: start..<end), budget: 14)
+        #expect(parts.map(\.text) == ["Second para.", "Third para."])
+        for part in parts {
+            let u = Array(text.utf16)
+            let slice = String(decoding: u[part.startOffset ..< part.startOffset + part.text.utf16.count], as: UTF16.self)
+            #expect(slice == part.text)
+        }
+    }
+
+    @Test func markdownByExtension() {
+        let text = "Prose.\n\n```\ncode here\n```"
+        #expect(ProofreadParts.cut(source(text, path: "/n/a.md"), budget: 100).allSatisfy { !$0.text.contains("code here") })
+        #expect(ProofreadParts.cut(source(text, path: "/n/a.Markdown"), budget: 100).allSatisfy { !$0.text.contains("code here") })
+        #expect(ProofreadParts.cut(source(text, path: "/n/a.txt"), budget: 100).contains { $0.text.contains("code here") })
+        #expect(ProofreadParts.cut(source(text, path: ""), budget: 100).contains { $0.text.contains("code here") })
+    }
+
+    @Test func aBlankSelectionHasNoParts() {
+        let text = "Text.\n\n   \n\nMore."
+        let start = (text as NSString).range(of: "   ").location
+        #expect(ProofreadParts.cut(source(text, selection: start..<(start + 3)), budget: 100).isEmpty)
+    }
+
+    /// A selection reaching past the text (nvim's buffer changed) is clamped.
+    @Test func aSelectionPastTheEndIsClamped() {
+        let parts = ProofreadParts.cut(source("Short.", selection: 2..<99), budget: 100)
+        #expect(parts.map(\.text) == ["ort."])
+        #expect(parts.map(\.startOffset) == [2])
     }
 }

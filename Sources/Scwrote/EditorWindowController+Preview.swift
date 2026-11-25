@@ -60,10 +60,14 @@ extension EditorWindowController {
         applyPreview(previewState.apply(event))
     }
 
+    /// Whether the preview is on screen: its pane is shown and the
+    /// proofreading panel isn't in its place.
+    var isPreviewVisible: Bool { panes.isPreviewShown && proofreadView == nil }
+
     /// Carries out what the preview state asked for. A hidden preview does no
     /// work: it is only marked out of date, and catches up when shown.
     func applyPreview(_ effect: PreviewEffect) {
-        guard panes.isPreviewShown else {
+        guard isPreviewVisible else {
             if effect == .render || effect == .headerOnly { isPreviewOutOfDate = true }
             return
         }
@@ -74,7 +78,7 @@ extension EditorWindowController {
             previewView.showHeader(previewState.header)
         case let .follow(cursor):
             // While the preview has the keyboard, it stays where the user put it.
-            if panes.isPreviewShown, panes.focus != .preview {
+            if panes.focus != .preview {
                 previewView.follow(cursor, lineCount: previewLineCount)
             }
         case .nothing:
@@ -103,7 +107,7 @@ extension EditorWindowController {
         let effect = previewState.returnToEditor()
         applyPreview(effect)
         // A render already followed.
-        if effect != .render, panes.isPreviewShown { followCursorInPreview() }
+        if effect != .render, isPreviewVisible { followCursorInPreview() }
     }
 
     /// Renders the target, unless its text is still on the way: then only the
