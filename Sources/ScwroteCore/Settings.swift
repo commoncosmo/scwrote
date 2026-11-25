@@ -53,6 +53,19 @@ public struct AISettings: Equatable, Sendable {
     public static let defaults = AISettings(backend: nil, serverURL: "", model: "", allowsThinking: true)
 }
 
+extension AISettings {
+    /// These settings with `change` made. A change to the server's address
+    /// or model made while no backend is chosen also chooses the server: the
+    /// user set one up, and it shouldn't give way to the on-device model when
+    /// Apple Intelligence comes on later.
+    public func changed(_ change: (inout AISettings) -> Void) -> AISettings {
+        var next = self
+        change(&next)
+        if next.backend == nil, next.serverURL != serverURL || next.model != model { next.backend = .server }
+        return next
+    }
+}
+
 /// The user's preferences, as scwrote applies them.
 public struct Settings: Equatable, Sendable {
     /// Whether quick open lists hidden files and folders.

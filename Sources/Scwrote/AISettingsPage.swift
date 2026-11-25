@@ -218,9 +218,10 @@ struct AISettingsPage: View {
 
     // MARK: Writing
 
+    /// Writes the change; setting up a server with no backend chosen
+    /// chooses the server (`AISettings.changed`).
     private func write(_ change: (inout AISettings) -> Void) {
-        var changed = ai
-        change(&changed)
+        let changed = ai.changed(change)
         guard changed != ai else { return }
         store.set(changed)
     }
