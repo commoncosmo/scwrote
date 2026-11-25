@@ -50,6 +50,12 @@ public struct SettingsFile: Sendable {
         if let raw = Self.string(in: object, at: Self.darkColorsPath), let colors = DarkColors(rawValue: raw) {
             settings.darkColors = colors
         }
+        if let raw = Self.string(in: object, at: Self.aiBackendPath), let backend = AIBackendChoice(rawValue: raw) {
+            settings.ai.backend = backend
+        }
+        if let url = Self.string(in: object, at: Self.aiServerURLPath) { settings.ai.serverURL = url }
+        if let model = Self.string(in: object, at: Self.aiModelPath) { settings.ai.model = model }
+        if let think = Self.bool(in: object, at: Self.aiThinkPath) { settings.ai.allowsThinking = think }
         return .loaded(settings)
     }
 
@@ -76,6 +82,21 @@ public struct SettingsFile: Sendable {
         try write(colors.rawValue, at: Self.darkColorsPath)
     }
 
+    /// Sets all the AI settings in one file write; no backend choice removes `ai.backend`.
+    public func write(_ ai: AISettings) throws {
+        var values: [String: Any] = [
+            Self.aiServerURLPath[1]: ai.serverURL, Self.aiModelPath[1]: ai.model, Self.aiThinkPath[1]: ai.allowsThinking,
+        ]
+        var removals: [String] = []
+        if let backend = ai.backend { values[Self.aiBackendPath[1]] = backend.rawValue } else { removals.append(Self.aiBackendPath[1]) }
+        try write(values, removing: removals, inSection: Self.aiBackendPath[0])
+    }
+
+    private static let aiBackendPath = ["ai", "backend"]
+    private static let aiServerURLPath = ["ai", "serverURL"]
+    private static let aiModelPath = ["ai", "model"]
+    private static let aiThinkPath = ["ai", "think"]
+
     private static let lightColorsPath = ["appearance", "lightColors"]
     private static let darkColorsPath = ["appearance", "darkColors"]
 
@@ -83,26 +104,41 @@ public struct SettingsFile: Sendable {
     private static let modePath = ["appearance", "mode"]
 
     private func write(_ value: Any, at path: [String]) throws {
+        try write([path[1]: value], removing: [], inSection: path[0])
+    }
+
+    /// Sets and removes keys of one section in a single file write.
+    private func write(_ set: [String: Any], removing: [String], inSection section: String) throws {
         let real = destination()
         var object = FileManager.default.fileExists(atPath: real) ? try Self.readObject(at: real) : [:]
-        let section = path[0]
         var values = object[section] as? [String: Any] ?? [:]
-        values[path[1]] = value
+        for (name, value) in set { values[name] = value }
+        for name in removing { values[name] = nil }
         object[section] = values
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
 
         let folder = (real as NSString).deletingLastPathComponent
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        let temp = folder + "/.settings-" + UUID().uuidString + ".tmp"
-        try data.write(to: URL(fileURLWithPath: temp))
-        if let mode = try? FileManager.default.attributesOfItem(atPath: real)[.posixPermissions] {
-            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: temp)
-        }
+        let temp = try Self.makeTempFile(contents: data, inFolder: folder, matchingModeOf: real)
         if rename(temp, real) != 0 {
             let code = errno
             try? FileManager.default.removeItem(atPath: temp)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+    }
+
+    /// Creates a temp file in `folder` holding `contents`, born with the mode of
+    /// `target` when that exists, so private contents are never readable by others.
+    static func makeTempFile(contents: Data, inFolder folder: String, matchingModeOf target: String) throws -> String {
+        let temp = folder + "/.settings-" + UUID().uuidString + ".tmp"
+        var attributes: [FileAttributeKey: Any] = [:]
+        if let mode = try? FileManager.default.attributesOfItem(atPath: target)[.posixPermissions] {
+            attributes[.posixPermissions] = mode
+        }
+        guard FileManager.default.createFile(atPath: temp, contents: contents, attributes: attributes) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return temp
     }
 
     /// The parser's own message (with its line and column) when it has one.

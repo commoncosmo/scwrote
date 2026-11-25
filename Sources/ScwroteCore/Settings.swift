@@ -27,6 +27,32 @@ public enum DarkColors: String, CaseIterable, Sendable {
     case softDark, nvimDefault
 }
 
+/// Which kind of model the AI features use. Not yet chosen is `nil` in `AISettings`.
+public enum AIBackendChoice: String, Sendable {
+    case onDevice, server
+}
+
+/// The AI preferences. The server's key is not here; it lives in the Keychain.
+public struct AISettings: Equatable, Sendable {
+    /// The chosen backend, or nil while the user hasn't chosen.
+    public var backend: AIBackendChoice?
+    /// The model server's address, as typed.
+    public var serverURL: String
+    /// The model to ask the server for.
+    public var model: String
+    /// Whether the model may think before it answers.
+    public var allowsThinking: Bool
+
+    public init(backend: AIBackendChoice?, serverURL: String, model: String, allowsThinking: Bool) {
+        self.backend = backend
+        self.serverURL = serverURL
+        self.model = model
+        self.allowsThinking = allowsThinking
+    }
+
+    public static let defaults = AISettings(backend: nil, serverURL: "", model: "", allowsThinking: true)
+}
+
 /// The user's preferences, as scwrote applies them.
 public struct Settings: Equatable, Sendable {
     /// Whether quick open lists hidden files and folders.
@@ -42,15 +68,20 @@ public struct Settings: Equatable, Sendable {
     /// The colors used in dark mode when nvim's config picks none.
     public var darkColors: DarkColors
 
+    /// The AI features' choices.
+    public var ai: AISettings
+
     public init(
         showsHiddenFilesInQuickOpen: Bool, reopensFolders: Bool, appearanceMode: AppearanceMode = .system,
-        lightColors: LightColors = .warmPaper, darkColors: DarkColors = .softDark
+        lightColors: LightColors = .warmPaper, darkColors: DarkColors = .softDark,
+        ai: AISettings = .defaults
     ) {
         self.showsHiddenFilesInQuickOpen = showsHiddenFilesInQuickOpen
         self.reopensFolders = reopensFolders
         self.appearanceMode = appearanceMode
         self.lightColors = lightColors
         self.darkColors = darkColors
+        self.ai = ai
     }
 
     /// What applies when there is no file, or a value in it is missing or of the wrong type.
