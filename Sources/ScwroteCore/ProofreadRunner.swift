@@ -13,23 +13,26 @@ public struct ProofreadRunner: Sendable {
 
     /// For each part: `.thinking` when its request goes out, `.partStarted`
     /// when its reply text begins, `.placed` when the reply is read. Then
-    /// `.finished`. An error ends the stream with `.failed` and its message,
+    /// `.finished`. `source` is the whole text the parts were cut from, for
+    /// `SuggestionPlacement`. An error ends the stream with `.failed` and its message,
     /// and no later part is sent. Suggestion ids increase across parts.
     ///
     /// Cancelling the consuming task stops the request in flight and ends the
     /// stream without `.failed` or `.finished`. A request the backend
     /// cancels on its own is a failure, so the run always ends visibly.
-    public func run(parts: [ProofreadPart]) -> AsyncStream<ProofreadEvent> {
+    public func run(parts: [ProofreadPart], source: String) -> AsyncStream<ProofreadEvent> {
         AsyncStream { continuation in
             let task = Task {
-                await proofread(parts, into: continuation)
+                await proofread(parts, source: source, into: continuation)
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func proofread(_ parts: [ProofreadPart], into continuation: AsyncStream<ProofreadEvent>.Continuation) async {
+    private func proofread(
+        _ parts: [ProofreadPart], source: String, into continuation: AsyncStream<ProofreadEvent>.Continuation
+    ) async {
         var nextID = 1
         for (index, part) in parts.enumerated() {
             if Task.isCancelled { return }
@@ -56,7 +59,7 @@ public struct ProofreadRunner: Sendable {
                 // A cancelled stream ends early without an error: what came is partial.
                 if Task.isCancelled { return }
                 let edits = try ProofreadRequest.parseEdits(reply, finish: finish)
-                let (kept, dropped) = SuggestionPlacement.place(edits, in: part, firstID: nextID)
+                let (kept, dropped) = SuggestionPlacement.place(edits, in: part, source: source, firstID: nextID)
                 nextID += kept.count
                 continuation.yield(.placed(kept, dropped: dropped))
             } catch {

@@ -10,41 +10,50 @@ struct SuggestionPlacementTests {
         ProposedEdit(original: original, replacement: replacement, reason: reason)
     }
 
+    /// Places in a source that is the part's text, preceded by as many
+    /// spaces as its start offset.
+    private func place(_ edits: [ProposedEdit], in part: ProofreadPart, firstID: Int)
+        -> (kept: [Suggestion], dropped: Int)
+    {
+        SuggestionPlacement.place(
+            edits, in: part, source: String(repeating: " ", count: part.startOffset) + part.text, firstID: firstID)
+    }
+
     private func slice(_ text: String, _ range: Range<Int>) -> String {
         let u = Array(text.utf16)
         return String(decoding: u[range], as: UTF16.self)
     }
 
     @Test func placesAUniqueQuote() {
-        let result = SuggestionPlacement.place([edit("teh cat", "the cat", "Spelling")], in: part("I saw teh cat."), firstID: 7)
+        let result = place([edit("teh cat", "the cat", "Spelling")], in: part("I saw teh cat."), firstID: 7)
         #expect(result.dropped == 0)
         #expect(result.kept == [
             Suggestion(id: 7, range: 6..<13, original: "teh cat", replacement: "the cat", reason: "Spelling"),
         ])
 
         // Ranges are in the source's offsets: the part's start is added.
-        let shifted = SuggestionPlacement.place([edit("teh cat", "the cat")], in: part("I saw teh cat.", at: 100), firstID: 0)
+        let shifted = place([edit("teh cat", "the cat")], in: part("I saw teh cat.", at: 100), firstID: 0)
         #expect(shifted.kept.map(\.range) == [106..<113])
     }
 
     @Test func dropsMissingAndRepeatedQuotes() {
-        let repeated = SuggestionPlacement.place([edit("teh", "the")], in: part("teh dog and teh cat"), firstID: 0)
+        let repeated = place([edit("teh", "the")], in: part("teh dog and teh cat"), firstID: 0)
         #expect(repeated.kept.isEmpty)
         #expect(repeated.dropped == 1)
 
-        let mixed = SuggestionPlacement.place(
+        let mixed = place(
             [edit("teh", "the"), edit("bird", "Bird"), edit("teh cat", "the cat")],
             in: part("teh dog and teh cat"), firstID: 0)
         #expect(mixed.kept.map(\.original) == ["teh cat"])
         #expect(mixed.dropped == 2)
 
         // Overlapping occurrences count as repeats too.
-        let overlapping = SuggestionPlacement.place([edit("aa", "a")], in: part("aaa"), firstID: 0)
+        let overlapping = place([edit("aa", "a")], in: part("aaa"), firstID: 0)
         #expect(overlapping.dropped == 1)
     }
 
     @Test func dropsNoOpsAndOverlaps() {
-        let result = SuggestionPlacement.place(
+        let result = place(
             [
                 edit("quick brown", "quick brown"),
                 edit("quick brown", "quick\n  brown"),       // same after whitespace folding
@@ -63,7 +72,7 @@ struct SuggestionPlacementTests {
         let text = "Run `ls -la` or see https://example.com now."
         let parts = ProofreadParts.cut(text, isMarkdown: true, budget: 1000)
         #expect(parts.count == 1)
-        let result = SuggestionPlacement.place(
+        let result = place(
             [
                 edit("Run `ls -la`", "Run `ls -l`"),
                 edit("see https://example.com", "visit https://example.com"),
@@ -78,7 +87,7 @@ struct SuggestionPlacementTests {
 
     @Test func matchesAcrossAHardLineBreak() {
         let text = "Keep files outside\nthe browser here."
-        let result = SuggestionPlacement.place(
+        let result = place(
             [edit("files outside the browser", "files outside of the browser")], in: part(text), firstID: 0)
         let s = try! #require(result.kept.first)
         #expect(s.original == "files outside\nthe browser")
@@ -88,19 +97,19 @@ struct SuggestionPlacementTests {
 
     @Test func placesAcrossCurlyQuotesAndEmDashes() {
         let text = "She said “It’s — fine” and left."
-        let result = SuggestionPlacement.place([edit("\"It's — fine\"", "\"It's fine\"")], in: part(text), firstID: 0)
+        let result = place([edit("\"It's — fine\"", "\"It's fine\"")], in: part(text), firstID: 0)
         let s = try! #require(result.kept.first)
         #expect(s.original == "“It’s — fine”")
         #expect(slice(text, s.range) == "“It’s — fine”")
         #expect(s.replacement == "\"It's fine\"")
 
-        let low = SuggestionPlacement.place([edit("'tis ″so″", "'tis so")], in: part("„Yes” ‘tis \"so\""), firstID: 0)
+        let low = place([edit("'tis ″so″", "'tis so")], in: part("„Yes” ‘tis \"so\""), firstID: 0)
         #expect(low.kept.map(\.original) == ["‘tis \"so\""])
     }
 
     @Test func keepsLineBreaksInTheReplacement() {
         func replaced(_ text: String, _ original: String, _ replacement: String) -> String? {
-            SuggestionPlacement.place([edit(original, replacement)], in: part(text), firstID: 0).kept.first?.replacement
+            place([edit(original, replacement)], in: part(text), firstID: 0).kept.first?.replacement
         }
         #expect(replaced("a b\nc d", "a b c d", "a B c d") == "a B\nc d")
         // The next line's indentation comes along.
@@ -121,7 +130,7 @@ struct SuggestionPlacementTests {
 
     @Test func relocatesAfterTextInsertedAbove() {
         let text = "First line.\nI saw teh cat today.\n"
-        let s = try! #require(SuggestionPlacement.place([edit("teh cat", "the cat")], in: part(text), firstID: 0).kept.first)
+        let s = try! #require(place([edit("teh cat", "the cat")], in: part(text), firstID: 0).kept.first)
         let inserted = String(repeating: "x", count: 39) + "\n" + text
         #expect(SuggestionPlacement.relocate(s, in: inserted) == (s.range.lowerBound + 40)..<(s.range.upperBound + 40))
         #expect(SuggestionPlacement.relocate(s, in: text) == s.range)
@@ -131,14 +140,14 @@ struct SuggestionPlacementTests {
 
     @Test func relocateFailsWhenTheQuoteIsGone() {
         let text = "I saw teh cat today."
-        let s = try! #require(SuggestionPlacement.place([edit("teh cat", "the cat")], in: part(text), firstID: 0).kept.first)
+        let s = try! #require(place([edit("teh cat", "the cat")], in: part(text), firstID: 0).kept.first)
         #expect(SuggestionPlacement.relocate(s, in: "I saw the cat today.") == nil)
         #expect(SuggestionPlacement.relocate(s, in: "") == nil)
     }
 
     @Test func relocateFailsWhenRepeatedNearby() {
         let text = "I saw teh cat today."
-        let s = try! #require(SuggestionPlacement.place([edit("teh cat", "the cat")], in: part(text), firstID: 0).kept.first)
+        let s = try! #require(place([edit("teh cat", "the cat")], in: part(text), firstID: 0).kept.first)
         #expect(SuggestionPlacement.relocate(s, in: "teh cat. " + text) == nil)
         // A copy beyond the window doesn't count.
         let far = text + String(repeating: " ", count: 100) + "teh cat"
@@ -160,6 +169,42 @@ struct SuggestionPlacementTests {
         #expect(SuggestionPlacement.relocate(s, in: "Then I saw teh cat.") == 11..<18)
     }
 
+    /// A quote with a copy nearby in the source, even one outside the part
+    /// (here in a fenced code block, never sent to the model), isn't
+    /// searched for once its span changes: the copy found could be the wrong
+    /// one. Only the exact span still holding the text counts.
+    @Test func aQuoteRepeatedNearbyInTheSourceIsNotSearchedFor() {
+        let source = "# Notes on teh editor\n\nSome prose here.\n\n```\nteh quick brown fox\n```"
+        let parts = ProofreadParts.cut(source, isMarkdown: true, budget: 3000)
+        let placed = SuggestionPlacement.place([edit("teh", "the")], in: parts[0], source: source, firstID: 1)
+        let s = try! #require(placed.kept.first)
+        #expect(s.range == 11..<14)
+        #expect(!s.searchable)
+        #expect(SuggestionPlacement.relocate(s, in: source) == s.range)
+        // Fixed by hand: out of date, not moved to the code block.
+        #expect(SuggestionPlacement.relocate(s, in: source.replacingOccurrences(of: "on teh", with: "on the")) == nil)
+        // Moved: out of date too.
+        #expect(SuggestionPlacement.relocate(s, in: "Intro.\n" + source) == nil)
+    }
+
+    @Test func aQuoteAloneNearbyInTheSourceIsSearchedFor() {
+        let source = "I saw teh cat.\n\n```\nthe cat\n```"
+        let parts = ProofreadParts.cut(source, isMarkdown: true, budget: 3000)
+        let s = try! #require(
+            SuggestionPlacement.place([edit("teh cat", "the cat")], in: parts[0], source: source, firstID: 1).kept.first)
+        #expect(s.searchable)
+        #expect(SuggestionPlacement.relocate(s, in: "Intro.\n" + source) == 13..<20)
+
+        // A copy beyond the window doesn't count.
+        let far = source + String(repeating: " ", count: 100) + "teh cat"
+        let distant = try! #require(SuggestionPlacement.place(
+            [edit("teh cat", "the cat")], in: parts[0], source: far, firstID: 1, window: 50).kept.first)
+        #expect(distant.searchable)
+        let near = try! #require(SuggestionPlacement.place(
+            [edit("teh cat", "the cat")], in: parts[0], source: far, firstID: 1).kept.first)
+        #expect(!near.searchable)
+    }
+
     /// A span that matches by UTF-16 units but starts inside a Character
     /// (here a combining accent's base) isn't taken.
     @Test func relocateIgnoresARememberedSpanInsideACharacter() {
@@ -173,7 +218,7 @@ struct SuggestionPlacementTests {
 
     @Test func relocateMatchesAcrossChangedWhitespace() {
         let text = "Keep files outside\nthe browser here."
-        let s = try! #require(SuggestionPlacement.place(
+        let s = try! #require(place(
             [edit("files outside the browser", "files outside of the browser")], in: part(text), firstID: 0).kept.first)
         let reflowed = "Keep files outside the\nbrowser here."
         let r = try! #require(SuggestionPlacement.relocate(s, in: reflowed))
@@ -184,26 +229,26 @@ struct SuggestionPlacementTests {
 
     @Test func countsUTF16AndRespectsGraphemes() {
         let text = "😀 teh cat 😀"
-        let result = SuggestionPlacement.place([edit("teh cat", "the cat"), edit("😀 teh", "😀 the")], in: part(text), firstID: 0)
+        let result = place([edit("teh cat", "the cat"), edit("😀 teh", "😀 the")], in: part(text), firstID: 0)
         #expect(result.kept.map(\.range) == [3..<10])
         #expect(result.dropped == 1)  // overlaps the first
-        #expect(SuggestionPlacement.place([edit("😀 teh", "😀 the")], in: part(text), firstID: 0).kept.map(\.range) == [0..<6])
+        #expect(place([edit("😀 teh", "😀 the")], in: part(text), firstID: 0).kept.map(\.range) == [0..<6])
 
         // "cafe" never matches inside "café" written with a combining accent.
         let accented = "cafe\u{301} or cafe"
-        let cafe = SuggestionPlacement.place([edit("cafe", "Cafe")], in: part(accented), firstID: 0)
+        let cafe = place([edit("cafe", "Cafe")], in: part(accented), firstID: 0)
         #expect(cafe.kept.map(\.range) == [9..<13])
     }
 
     @Test func dropsEmptyAndBlankQuotes() {
-        let result = SuggestionPlacement.place([edit("", "x"), edit("  \n", "x")], in: part("Some text."), firstID: 0)
+        let result = place([edit("", "x"), edit("  \n", "x")], in: part("Some text."), firstID: 0)
         #expect(result.kept.isEmpty)
         #expect(result.dropped == 2)
     }
 
     @Test func ignoresSurroundingWhitespaceInTheQuote() {
         let text = "I saw teh\u{00A0}cat."
-        let result = SuggestionPlacement.place([edit(" teh cat\n", " the cat\n")], in: part(text), firstID: 0)
+        let result = place([edit(" teh cat\n", " the cat\n")], in: part(text), firstID: 0)
         let s = try! #require(result.kept.first)
         #expect(s.range == 6..<13)
         #expect(s.original == "teh\u{00A0}cat")
@@ -212,14 +257,14 @@ struct SuggestionPlacementTests {
 
     @Test func placesAcrossCRLF() {
         let text = "One teh\r\ncat here."
-        let s = try! #require(SuggestionPlacement.place([edit("teh cat", "the cat")], in: part(text, at: 5), firstID: 0).kept.first)
+        let s = try! #require(place([edit("teh cat", "the cat")], in: part(text, at: 5), firstID: 0).kept.first)
         #expect(s.range == 9..<17)
         #expect(s.original == "teh\r\ncat")
         #expect(s.replacement == "the\r\ncat")
     }
 
     @Test func keepsSuggestionsInDocumentOrder() {
-        let result = SuggestionPlacement.place(
+        let result = place(
             [edit("cat", "dog"), edit("I saw", "I spotted")], in: part("I saw a cat."), firstID: 1)
         #expect(result.kept.map(\.original) == ["I saw", "cat"])
         #expect(result.kept.map(\.id) == [1, 2])

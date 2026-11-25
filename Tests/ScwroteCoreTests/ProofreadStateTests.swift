@@ -54,7 +54,8 @@ struct ProofreadStateTests {
     /// they now are; spans before it stay.
     @Test func acceptingShiftsLaterRanges() {
         func s(_ id: Int, _ range: Range<Int>, _ original: String, _ replacement: String) -> Suggestion {
-            Suggestion(id: id, range: range, original: original, replacement: replacement, reason: "")
+            Suggestion(id: id, range: range, original: original, replacement: replacement, reason: "",
+                       searchable: id != 3)
         }
         var state = running()
         _ = state.apply(.placed([
@@ -73,6 +74,8 @@ struct ProofreadStateTests {
         // 3 ("its" → "it's", +1) moves 4 and 5; 4 (-2) then moves 5 back.
         #expect(state.items.map(\.suggestion.range) == [0..<3, 10..<18, 20..<23, 33..<38, 41..<44])
         #expect(state.items.map(\.suggestion.original) == ["Teh", "sentance", "its", "wierd", "teh"])
+        // Whether each may be searched for comes along.
+        #expect(state.items.map(\.suggestion.searchable) == [true, true, false, true, true])
 
         // Out of date moves nothing.
         _ = state.apply(.outOfDate(ids: [1]))

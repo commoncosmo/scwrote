@@ -66,7 +66,7 @@ extension EditorWindowController {
             showProofread(ProofreadState(
                 fileName: fileName, destination: destination.label, phase: .thinking(part: 1, of: parts.count)))
             let runner = ProofreadRunner(backend: backend, allowsThinking: ai.allowsThinking)
-            for await event in runner.run(parts: parts) {
+            for await event in runner.run(parts: parts, source: source.text) {
                 guard generation == proofreadGeneration else { return }
                 sendProofread(event)
             }

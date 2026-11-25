@@ -76,9 +76,11 @@ struct ProofreadRunnerTests {
         return [.text(#"{"edits":["# + items.joined(separator: ",")), .text("]}"), .done(.stop)]
     }
 
-    private func collect(_ runner: ProofreadRunner, _ parts: [ProofreadPart]) async -> [ProofreadEvent] {
+    private func collect(_ runner: ProofreadRunner, _ parts: [ProofreadPart], source: String = "")
+        async -> [ProofreadEvent]
+    {
         var events: [ProofreadEvent] = []
-        for await event in runner.run(parts: parts) { events.append(event) }
+        for await event in runner.run(parts: parts, source: source) { events.append(event) }
         return events
     }
 
@@ -89,12 +91,16 @@ struct ProofreadRunnerTests {
             .events(reply([("teh", "the")])),
             .events(reply([("teh mat", "the mat"), ("nowhere", "here")])),
         ])
-        let events = await collect(ProofreadRunner(backend: backend, allowsThinking: false), [first, second])
+        let events = await collect(
+            ProofreadRunner(backend: backend, allowsThinking: false), [first, second],
+            source: "I saw teh cat.\n\nIt sat on teh mat.")
 
         #expect(events == [
             .thinking(part: 1, of: 2),
             .partStarted(1, of: 2),
-            .placed([Suggestion(id: 1, range: 6..<9, original: "teh", replacement: "the", reason: "Spelling.")],
+            // The second part's "teh" is nearby in the source: not searched for.
+            .placed([Suggestion(id: 1, range: 6..<9, original: "teh", replacement: "the", reason: "Spelling.",
+                                searchable: false)],
                     dropped: 0),
             .thinking(part: 2, of: 2),
             .partStarted(2, of: 2),
@@ -181,7 +187,7 @@ struct ProofreadRunnerTests {
 
         let consumer = Task {
             var events: [ProofreadEvent] = []
-            for await event in runner.run(parts: parts) {
+            for await event in runner.run(parts: parts, source: "") {
                 events.append(event)
                 if case .partStarted = event { startedContinuation.yield() }
             }
@@ -207,7 +213,7 @@ struct ProofreadRunnerTests {
 
         let consumer = Task {
             var events: [ProofreadEvent] = []
-            for await event in runner.run(parts: parts) {
+            for await event in runner.run(parts: parts, source: "") {
                 events.append(event)
                 if case .partStarted = event { startedContinuation.yield() }
             }

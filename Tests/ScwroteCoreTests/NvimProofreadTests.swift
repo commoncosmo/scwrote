@@ -472,6 +472,26 @@ final class NvimProofreadTests {
         #expect(try text() == "I saw the cat.\n\n```\nteh cat\n```")
     }
 
+    /// The heading's quote ("teh") also sits in a fenced code block nearby,
+    /// which was never sent to the model. Once the user fixes the heading by
+    /// hand, accepting doesn't go looking and edit the code block: the
+    /// suggestion is out of date.
+    @Test func aQuoteAlsoInACodeBlockIsNotSearchedForOnceItsSpanChanged() throws {
+        let source = "# Notes on teh editor\n\nSome prose here.\n\n```\nteh quick brown fox\n```"
+        let parts = ProofreadParts.cut(source, isMarkdown: true, budget: 3000)
+        let placed = SuggestionPlacement.place(
+            [ProposedEdit(original: "teh", replacement: "the", reason: "")], in: parts[0], source: source, firstID: 1)
+        let s = try #require(placed.kept.first)
+        let edited = source.replacingOccurrences(of: "Notes on teh", with: "Notes on the")
+        try setLines(edited.components(separatedBy: "\n"))
+
+        let result = try client.applySuggestions([s], buffer: try currentBuffer())
+
+        #expect(result.applied.isEmpty)
+        #expect(result.outOfDate == [1])
+        #expect(try text() == edited)
+    }
+
     /// After an accept that changes the length of the text, a later
     /// suggestion still applies where it was meant, though its quote ("its")
     /// occurs three times nearby: the panel's state moved its span.

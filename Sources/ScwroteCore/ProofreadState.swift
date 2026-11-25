@@ -200,7 +200,7 @@ public struct ProofreadState: Equatable, Sendable {
                 let s = items[i].suggestion
                 items[i].suggestion = Suggestion(
                     id: s.id, range: (s.range.lowerBound + delta)..<(s.range.upperBound + delta),
-                    original: s.original, replacement: s.replacement, reason: s.reason)
+                    original: s.original, replacement: s.replacement, reason: s.reason, searchable: s.searchable)
             }
         }
     }

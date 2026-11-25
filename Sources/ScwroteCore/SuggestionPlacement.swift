@@ -10,13 +10,22 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
     /// The text to put in `range`, with the source's line breaks restored.
     public let replacement: String
     public let reason: String
+    /// Whether its quote occurred only once within `SuggestionPlacement.searchWindow`
+    /// of it in the whole source text at proofread time, counting text the
+    /// model never saw (code blocks, other parts, text outside a selection).
+    /// Only then may `SuggestionPlacement.relocate` search for it once its
+    /// span no longer holds its text.
+    public let searchable: Bool
 
-    public init(id: Int, range: Range<Int>, original: String, replacement: String, reason: String) {
+    public init(
+        id: Int, range: Range<Int>, original: String, replacement: String, reason: String, searchable: Bool = true
+    ) {
         self.id = id
         self.range = range
         self.original = original
         self.replacement = replacement
         self.reason = reason
+        self.searchable = searchable
     }
 }
 
@@ -27,17 +36,23 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
 /// and prime quotes to straight ones, ignores whitespace around the quote, and
 /// is case-sensitive. A match always starts and ends on Character boundaries.
 public enum SuggestionPlacement {
-    /// Places each edit in the part. An edit is dropped when its quote is
-    /// blank, it changes nothing (after the same folding), its quote doesn't
-    /// occur exactly once in the part, or its span overlaps a protected range
-    /// or an edit kept before it. Kept suggestions come in document order with
-    /// ids from `firstID`; ranges are in the source's UTF-16 offsets.
-    public static func place(_ edits: [ProposedEdit], in part: ProofreadPart, firstID: Int)
-        -> (kept: [Suggestion], dropped: Int)
-    {
+    /// How far (in UTF-16 units) from where a suggestion was its text is
+    /// searched for, and copies of its quote are counted.
+    public static let searchWindow = 2000
+
+    /// Places each edit in the part, which was cut from `source`. An edit is
+    /// dropped when its quote is blank, it changes nothing (after the same
+    /// folding), its quote doesn't occur exactly once in the part, or its
+    /// span overlaps a protected range or an edit kept before it. Kept
+    /// suggestions come in document order with ids from `firstID`; ranges are
+    /// in the source's UTF-16 offsets. A kept suggestion is `searchable` when
+    /// its quote occurs only once within `window` of it in `source`.
+    public static func place(
+        _ edits: [ProposedEdit], in part: ProofreadPart, source: String, firstID: Int, window: Int = searchWindow
+    ) -> (kept: [Suggestion], dropped: Int) {
         let haystack = Folded(part.text)
         let utf16 = Array(part.text.utf16)
-        var placed: [(range: Range<Int>, original: String, replacement: String, reason: String)] = []
+        var placed: [(range: Range<Int>, needle: [Character], original: String, replacement: String, reason: String)] = []
 
         for edit in edits {
             let needle = Folded.needle(edit.original)
@@ -50,14 +65,15 @@ public enum SuggestionPlacement {
             let original = String(decoding: utf16[range], as: UTF16.self)
             let replacement = restoringLineBreaks(
                 in: trimmed(edit.replacement, like: edit.original), from: original)
-            placed.append((range, original, replacement, edit.reason))
+            placed.append((range, needle, original, replacement, edit.reason))
         }
 
         let kept = placed.sorted { $0.range.lowerBound < $1.range.lowerBound }.enumerated().map { i, p in
-            Suggestion(
-                id: firstID + i,
-                range: (p.range.lowerBound + part.startOffset)..<(p.range.upperBound + part.startOffset),
-                original: p.original, replacement: p.replacement, reason: p.reason)
+            let range = (p.range.lowerBound + part.startOffset)..<(p.range.upperBound + part.startOffset)
+            return Suggestion(
+                id: firstID + i, range: range,
+                original: p.original, replacement: p.replacement, reason: p.reason,
+                searchable: matches(of: p.needle, in: source, near: range.lowerBound, window: window).count == 1)
         }
         return (kept, edits.count - kept.count)
     }
@@ -66,17 +82,27 @@ public enum SuggestionPlacement {
     /// If its remembered range still holds exactly its original, on Character
     /// boundaries, that's it: a copy nearby that was there all along (in a
     /// code block, another part, outside a selection) changes nothing.
-    /// Otherwise: the matches of its original, folded as in `place`, that
-    /// start within `window` UTF-16 units of where it was. Exactly one gives
-    /// its range; none or several give nil.
-    public static func relocate(_ s: Suggestion, in text: String, window: Int = 2000) -> Range<Int>? {
+    /// Otherwise, if it's `searchable`: the matches of its original, folded
+    /// as in `place`, that start within `window` UTF-16 units of where it
+    /// was. Exactly one gives its range; none or several give nil. One that
+    /// isn't searchable (its quote had a copy nearby, perhaps in text the
+    /// model never saw) gives nil: the copy found might be the wrong one.
+    public static func relocate(_ s: Suggestion, in text: String, window: Int = searchWindow) -> Range<Int>? {
         if isUnchanged(s, in: text) { return s.range }
-        let needle = Folded.needle(s.original)
-        guard !needle.isEmpty else { return nil }
-        let low = s.range.lowerBound - window, high = s.range.lowerBound + window
-        let haystack = Folded(text, from: low, through: high, extraUnits: needle.count)
-        let near = haystack.matches(of: needle).filter { $0.lowerBound >= low && $0.lowerBound <= high }
+        guard s.searchable else { return nil }
+        let near = matches(of: Folded.needle(s.original), in: text, near: s.range.lowerBound, window: window)
         return near.count == 1 ? near[0] : nil
+    }
+
+    /// The matches of `needle` in `text` that start within `window` UTF-16
+    /// units of `offset`.
+    private static func matches(of needle: [Character], in text: String, near offset: Int, window: Int)
+        -> [Range<Int>]
+    {
+        guard !needle.isEmpty else { return [] }
+        let low = offset - window, high = offset + window
+        let haystack = Folded(text, from: low, through: high, extraUnits: needle.count)
+        return haystack.matches(of: needle).filter { $0.lowerBound >= low && $0.lowerBound <= high }
     }
 
     /// Whether `text` holds exactly `s.original` at `s.range`, starting and
