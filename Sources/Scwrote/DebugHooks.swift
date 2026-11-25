@@ -264,10 +264,11 @@ extension EditorWindowController {
         saveSettingsSnapshot(besides: path)
     }
 
-    /// The Settings window's form, if it's open, through ordinary view caching.
+    /// The Settings window, if it's open, title bar and toolbar included,
+    /// through ordinary view caching.
     private func saveSettingsSnapshot(besides path: String) {
         guard let settings = NSApp.windows.first(where: { $0.windowController is SettingsWindowController && $0.isVisible }),
-              let view = settings.contentView,
+              let view = settings.contentView?.superview,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
         else { return }
         view.cacheDisplay(in: view.bounds, to: rep)

@@ -2,19 +2,26 @@ import ScwroteCore
 import SwiftUI
 
 /// The Settings window's AI page: which model the AI features use. Each
-/// control writes its setting at once (the address on Return or when the field
-/// loses focus; the key into the Keychain, never the settings file). While the
-/// settings file can't be read, a note says why and the controls are off.
+/// control writes its setting at once (the address and the key on Return or
+/// when their field loses focus; the key into the Keychain, never the
+/// settings file). The Keychain is only used off the main thread, so a
+/// Keychain prompt never stalls the app. While the settings file can't be
+/// read, a note says why and the controls are off.
 struct AISettingsPage: View {
     let store: SettingsStore
 
     /// The address as it is being typed; written when committed.
     @State private var addressText = ""
     @FocusState private var addressHasFocus: Bool
-    /// The key field, and what the Keychain holds for the address.
+    /// The key field, what the Keychain holds, and the Keychain account both
+    /// belong to (nil until a key is read for the address).
     @State private var keyText = ""
     @State private var storedKey = ""
+    @State private var keyAccount: String?
+    @FocusState private var keyHasFocus: Bool
     @State private var keyProblem: String?
+    /// The latest key save; each waits for the one before it.
+    @State private var keySave: Task<Void, Never>?
     /// Why the on-device model can't be used, or nil if it can; checked again
     /// each time the page appears.
     @State private var onDeviceProblem = AISettingsPage.onDeviceProblem()
@@ -68,8 +75,9 @@ struct AISettingsPage: View {
                     modelRow
                     VStack(alignment: .leading, spacing: 4) {
                         SecureField("Key", text: $keyText, prompt: Text("Optional"))
-                            .onSubmit { refreshes += 1 }
-                            .disabled(isOff || address == nil)
+                            .focused($keyHasFocus)
+                            .onSubmit { saveKey(alwaysRefresh: true) }
+                            .disabled(isOff || address == nil || keyAccount != address?.keychainAccount)
                         if let keyProblem {
                             Text(keyProblem).font(.callout).foregroundStyle(.red)
                         } else if !keyText.isEmpty, address?.sendsKeyInTheClear == true {
@@ -101,7 +109,13 @@ struct AISettingsPage: View {
         .onChange(of: addressHasFocus) { _, hasFocus in
             if !hasFocus { commitAddress() }
         }
-        .onChange(of: keyText) { _, _ in saveKey() }
+        .onChange(of: keyHasFocus) { _, hasFocus in
+            if !hasFocus { saveKey() }
+        }
+        .onDisappear {
+            commitAddress()
+            saveKey()
+        }
         // Lists the models on appearing, for each committed address, and on
         // refresh; a reply for an address no longer set is dropped.
         .task(id: ListingRequest(serverURL: ai.serverURL, refreshes: refreshes, isServer: backend == .server)) {
@@ -175,12 +189,19 @@ struct AISettingsPage: View {
     private func listModels() async {
         guard backend == .server, let address else {
             listing = .none
-            loadKey(for: address)
             return
         }
-        loadKey(for: address)
         listing = .loading
-        let server = ModelServerBackend(address: address, model: ai.model, key: storedKey.isEmpty ? nil : storedKey)
+        let account = address.keychainAccount
+        await keySave?.value // a key being saved is listed with
+        let secret = KeychainSecret(account: account)
+        let key = await Task.detached { secret.read() }.value ?? ""
+        guard !Task.isCancelled, self.address == address else { return }
+        // Edits not yet saved for this address stay in the field.
+        if keyAccount != account || keyText == storedKey { keyText = key }
+        keyAccount = account
+        storedKey = key
+        let server = ModelServerBackend(address: address, model: ai.model, key: key.isEmpty ? nil : key)
         let result: Listing
         do {
             let models = try await server.models()
@@ -209,26 +230,35 @@ struct AISettingsPage: View {
         write { $0.serverURL = typed }
     }
 
-    /// Shows the key the Keychain holds for `address` (none without one).
-    private func loadKey(for address: ServerAddress?) {
-        let key = address.flatMap { KeychainSecret(account: $0.keychainAccount).read() } ?? ""
-        keyProblem = nil
-        storedKey = key
-        keyText = key
-    }
-
-    /// Writes the key field to the Keychain for the address; an empty field deletes it.
-    private func saveKey() {
-        guard keyText != storedKey, let address else { return }
-        let secret = KeychainSecret(account: address.keychainAccount)
-        do {
-            if keyText.isEmpty { try secret.delete() } else { try secret.write(keyText) }
-            storedKey = keyText
-            keyProblem = nil
-        } catch let error as KeychainError {
-            keyProblem = "Couldn't save the key in the Keychain (error \(error.status))."
-        } catch {
-            keyProblem = "Couldn't save the key in the Keychain: \(error.localizedDescription)"
+    /// Writes the key field to the Keychain for its address (an empty field
+    /// deletes the key), then lists the models again with it. With nothing
+    /// to save, lists them again only if `alwaysRefresh`.
+    private func saveKey(alwaysRefresh: Bool = false) {
+        guard let account = keyAccount, keyText != storedKey else {
+            if alwaysRefresh { refreshes += 1 }
+            return
+        }
+        let value = keyText
+        let secret = KeychainSecret(account: account)
+        let previous = keySave
+        keySave = Task {
+            await previous?.value
+            let problem = await Task.detached { () -> String? in
+                do {
+                    if value.isEmpty { try secret.delete() } else { try secret.write(value) }
+                    return nil
+                } catch let error as KeychainError {
+                    return "Couldn't save the key in the Keychain (error \(error.status))."
+                } catch {
+                    return "Couldn't save the key in the Keychain: \(error.localizedDescription)"
+                }
+            }.value
+            guard keyAccount == account else { return }
+            keyProblem = problem
+            if problem == nil {
+                storedKey = value
+                refreshes += 1
+            }
         }
     }
 
