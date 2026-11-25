@@ -192,7 +192,7 @@ struct ProofreadStateTests {
         _ = state.apply(.thinking(part: 2, of: 3))
         #expect(state.apply(.cancel) == .cancelRun)
         #expect(state.phase == .cancelled)
-        #expect(state.statusLine == "2 suggestions, 0 accepted")
+        #expect(state.statusLine == "Cancelled. 2 suggestions, 0 accepted")
         #expect(state.droppedLine == "1 suggestion couldn't be placed")
         // Late events from the stopped run change nothing.
         _ = state.apply(.partStarted(2, of: 3))
@@ -204,6 +204,21 @@ struct ProofreadStateTests {
         #expect(state.apply(.cancel) == .none)
         // The suggestions can still be reviewed.
         #expect(state.apply(.accept) == .applyEdits([suggestion(1)]))
+        _ = state.apply(.accepted(ids: [1]))
+        #expect(state.statusLine == "Cancelled. 2 suggestions, 1 accepted")
+    }
+
+    /// A cancelled run says so: with nothing back yet it doesn't claim the
+    /// text was fine.
+    @Test func cancelledLines() {
+        var none = running()
+        _ = none.apply(.cancel)
+        #expect(none.statusLine == "Cancelled.")
+
+        var one = running()
+        _ = one.apply(.placed([suggestion(1)], dropped: 0))
+        _ = one.apply(.cancel)
+        #expect(one.statusLine == "Cancelled. 1 suggestion, 0 accepted")
     }
 
     @Test func failureKeepsSuggestionsAndShowsTheMessage() {

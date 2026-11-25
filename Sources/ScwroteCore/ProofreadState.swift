@@ -89,11 +89,16 @@ public struct ProofreadState: Equatable, Sendable {
         case .needsSetup(let message), .failed(let message): message
         case .thinking: "Thinking…"
         case .running(let part, let count): "Part \(part) of \(count)"
-        case .finished, .cancelled:
-            items.isEmpty
-                ? "No suggestions."
-                : "\(Self.count(items.count, "suggestion")), \(items.count { $0.status == .accepted }) accepted"
+        case .finished:
+            items.isEmpty ? "No suggestions." : tally
+        case .cancelled:
+            items.isEmpty ? "Cancelled." : "Cancelled. \(tally)"
         }
+    }
+
+    /// "3 suggestions, 1 accepted".
+    private var tally: String {
+        "\(Self.count(items.count, "suggestion")), \(items.count { $0.status == .accepted }) accepted"
     }
 
     public var droppedLine: String? {
