@@ -60,12 +60,20 @@ public enum ProofreadParts {
         }
         closeParagraph()
 
+        // Protected spans are found per paragraph before any cutting, so a cut
+        // can avoid landing inside one. Backtick spans never cross a blank line.
+        var spans: [Range<Int>] = []
+        if isMarkdown {
+            for p in paragraphs { spans.append(contentsOf: protectedSpans(cs, p.a, p.b)) }
+        }
+
         var ranges: [(Int, Int)] = []
         func emit(_ a: Int, _ b: Int) {
             if b - a <= budget {
                 ranges.append((a, b))
             } else {
-                ranges.append(contentsOf: splitBySentences(cs, a, b, budget))
+                let inside = spans.filter { $0.upperBound > a && $0.lowerBound < b }
+                ranges.append(contentsOf: splitBySentences(cs, a, b, budget, inside))
             }
         }
         var current: (a: Int, b: Int, region: Int)?
@@ -80,12 +88,11 @@ public enum ProofreadParts {
         if let c = current { emit(c.a, c.b) }
 
         return ranges.map { a, b in
-            let partText = String(cs[a..<b])
-            return ProofreadPart(
-                text: partText,
-                startOffset: utf16At[a],
-                protectedOffsets: isMarkdown ? protectedRanges(in: partText) : []
-            )
+            let protected: [Range<Int>] = spans.compactMap { span in
+                let lo = max(span.lowerBound, a), hi = min(span.upperBound, b)
+                return lo < hi ? (utf16At[lo] - utf16At[a])..<(utf16At[hi] - utf16At[a]) : nil
+            }
+            return ProofreadPart(text: String(cs[a..<b]), startOffset: utf16At[a], protectedOffsets: protected)
         }
     }
 
@@ -113,6 +120,48 @@ public enum ProofreadParts {
 
     // MARK: Markdown blocks that are not sent
 
+    /// Strips block-quote markers; returns the quote depth and what follows.
+    private static func stripQuotes(_ s: String) -> (depth: Int, rest: Substring) {
+        var rest = Substring(s)
+        var depth = 0
+        while true {
+            let t = rest.drop(while: { $0 == " " })
+            guard rest.count - t.count <= 3, t.first == ">" else { break }
+            depth += 1
+            rest = t.dropFirst()
+            if rest.first == " " { rest = rest.dropFirst() }
+        }
+        return (depth, rest)
+    }
+
+    private static func indentWidth(_ s: Substring) -> Int {
+        var n = 0
+        for c in s {
+            if c == " " { n += 1 } else if c == "\t" { n += 4 } else { break }
+        }
+        return n
+    }
+
+    /// If the text starts a list item, the column where its content begins and the content.
+    private static func listMarker(_ s: Substring, indent: Int) -> (column: Int, content: Substring)? {
+        let body = s.drop(while: { $0 == " " || $0 == "\t" })
+        var len = 0
+        if let f = body.first, "-+*".contains(f) {
+            len = 1
+        } else {
+            let digits = body.prefix(while: { $0.isASCII && $0.isNumber }).count
+            guard (1...9).contains(digits) else { return nil }
+            let after = body.dropFirst(digits)
+            guard let d = after.first, d == "." || d == ")" else { return nil }
+            len = digits + 1
+        }
+        let after = body.dropFirst(len)
+        if let f = after.first, f != " ", f != "\t" { return nil }
+        let gap = after.prefix(while: { $0 == " " }).count
+        let pad = after.isEmpty ? 1 : (gap >= 5 ? 1 : max(gap, 1))
+        return (indent + len + pad, after.dropFirst(min(gap, pad)))
+    }
+
     private static func maskedLines(_ cs: [Character], _ lines: [Line]) -> [Bool] {
         var masked = [Bool](repeating: false, count: lines.count)
         func content(_ i: Int) -> String { String(cs[lines[i].start..<lines[i].end]) }
@@ -138,36 +187,69 @@ public enum ProofreadParts {
 
         var prevBlankOrStart = true
         var prevIndentedCode = false
+        var listColumns: [Int] = []  // content columns of the open list items
+        var fence: (char: Character, length: Int, depth: Int, base: Int)?
+
         while i < lines.count {
-            let line = lines[i]
-            let s = content(i)
-            if isBlank(cs, line) {
-                masked[i] = false
+            let raw = content(i)
+            let (depth, rest) = stripQuotes(raw)
+
+            if let f = fence {
+                let blank = rest.allSatisfy { $0.isWhitespace }
+                if blank || depth >= f.depth {
+                    masked[i] = true
+                    if !blank, indentWidth(rest) - f.base <= 3,
+                       closesFence(rest.drop(while: { $0 == " " || $0 == "\t" }), (f.char, f.length)) {
+                        fence = nil
+                    }
+                    i += 1
+                    continue
+                }
+                fence = nil  // the quote ended: this line is outside the fence
+            }
+
+            if rest.allSatisfy({ $0.isWhitespace }) {
                 prevBlankOrStart = true
                 i += 1
                 continue
             }
-            if let fence = openingFence(s) {
-                var j = i + 1
-                masked[i] = true
-                while j < lines.count {
-                    masked[j] = true
-                    if closesFence(content(j), fence) { j += 1; break }
-                    j += 1
-                }
-                i = j
-                prevBlankOrStart = false
-                prevIndentedCode = false
-                continue
+
+            let indent = indentWidth(rest)
+            let marker = listMarker(rest, indent: indent)
+
+            // Lines leaving the open list items close them.
+            while let top = listColumns.last, indent < top, prevBlankOrStart || marker != nil {
+                listColumns.removeLast()
             }
-            if (s.hasPrefix("    ") || s.hasPrefix("\t")), prevBlankOrStart || prevIndentedCode {
+
+            // Indented code, only where no list item is open.
+            if listColumns.isEmpty, indent >= 4, prevBlankOrStart || prevIndentedCode {
                 masked[i] = true
                 prevIndentedCode = true
                 prevBlankOrStart = false
                 i += 1
                 continue
             }
-            if prevBlankOrStart, startsHTMLBlock(s) {
+
+            var body = rest.drop(while: { $0 == " " || $0 == "\t" })
+            var base = listColumns.last ?? 0
+            var relIndent = max(0, indent - base)
+            if let m = marker {
+                listColumns.append(m.column)
+                base = m.column
+                body = m.content.drop(while: { $0 == " " || $0 == "\t" })
+                relIndent = 0
+            }
+
+            if relIndent <= 3, let f = openingFence(body) {
+                masked[i] = true
+                fence = (f.char, f.length, depth, base)
+                prevBlankOrStart = false
+                prevIndentedCode = false
+                i += 1
+                continue
+            }
+            if marker == nil, prevBlankOrStart, startsHTMLBlock(rest) {
                 var j = i
                 while j < lines.count, !isBlank(cs, lines[j]) {
                     masked[j] = true
@@ -185,24 +267,21 @@ public enum ProofreadParts {
         return masked
     }
 
-    private static func openingFence(_ s: String) -> (char: Character, length: Int)? {
-        let body = s.drop(while: { $0 == " " })
-        guard s.count - body.count <= 3, let first = body.first, first == "`" || first == "~" else { return nil }
+    private static func openingFence(_ body: Substring) -> (char: Character, length: Int)? {
+        guard let first = body.first, first == "`" || first == "~" else { return nil }
         let run = body.prefix(while: { $0 == first }).count
         guard run >= 3 else { return nil }
         if first == "`", body.dropFirst(run).contains("`") { return nil }
         return (first, run)
     }
 
-    private static func closesFence(_ s: String, _ fence: (char: Character, length: Int)) -> Bool {
-        let body = s.drop(while: { $0 == " " })
-        guard s.count - body.count <= 3 else { return false }
+    private static func closesFence(_ body: Substring, _ fence: (char: Character, length: Int)) -> Bool {
         let run = body.prefix(while: { $0 == fence.char }).count
         guard run >= fence.length else { return false }
         return body.dropFirst(run).allSatisfy { $0.isWhitespace }
     }
 
-    private static func startsHTMLBlock(_ s: String) -> Bool {
+    private static func startsHTMLBlock(_ s: Substring) -> Bool {
         let body = Array(s.drop(while: { $0 == " " }))
         guard s.count - body.count <= 3, body.first == "<" else { return false }
         if body.count >= 4, String(body[0..<4]) == "<!--" { return true }
@@ -216,8 +295,15 @@ public enum ProofreadParts {
 
     // MARK: Sentences
 
-    /// Splits [a, b) (a paragraph over the budget) into pieces of at most `budget`.
-    private static func splitBySentences(_ cs: [Character], _ a: Int, _ b: Int, _ budget: Int) -> [(Int, Int)] {
+    private static func inside(_ e: Int, _ spans: [Range<Int>]) -> Range<Int>? {
+        spans.first { $0.lowerBound < e && e < $0.upperBound }
+    }
+
+    /// Splits [a, b) (a paragraph over the budget) into pieces of at most `budget`,
+    /// never cutting inside a protected span unless the span alone exceeds the budget.
+    private static func splitBySentences(
+        _ cs: [Character], _ a: Int, _ b: Int, _ budget: Int, _ spans: [Range<Int>]
+    ) -> [(Int, Int)] {
         var out: [(Int, Int)] = []
         var start = a
         while start < b {
@@ -227,10 +313,12 @@ public enum ProofreadParts {
             var end: Int
             if b <= limit {
                 end = b
-            } else if let e = lastSentenceEnd(cs, start, limit) {
+            } else if let e = lastSentenceEnd(cs, start, limit, spans) {
                 end = e
-            } else if let w = lastWhitespace(cs, start, limit) {
+            } else if let w = lastWhitespace(cs, start, limit, spans) {
                 end = w
+            } else if let s = inside(limit, spans), s.lowerBound > start {
+                end = s.lowerBound
             } else {
                 end = limit
             }
@@ -245,15 +333,15 @@ public enum ProofreadParts {
     private static let closers: Set<Character> = ["\"", "”", "’", ")", "]"]
 
     /// The end index (exclusive, after any closing quotes) of the last sentence
-    /// ending in (start, limit] that is followed by whitespace.
-    private static func lastSentenceEnd(_ cs: [Character], _ start: Int, _ limit: Int) -> Int? {
+    /// ending in (start, limit] that is followed by whitespace and not inside a span.
+    private static func lastSentenceEnd(_ cs: [Character], _ start: Int, _ limit: Int, _ spans: [Range<Int>]) -> Int? {
         var best: Int?
         var i = start
         while i < limit {
             if ".!?".contains(cs[i]) {
                 var e = i + 1
                 while e < cs.count, closers.contains(cs[e]) { e += 1 }
-                if e <= limit, e < cs.count, cs[e].isWhitespace, e > start { best = e }
+                if e <= limit, e < cs.count, cs[e].isWhitespace, e > start, inside(e, spans) == nil { best = e }
                 i = max(i + 1, e)
             } else {
                 i += 1
@@ -262,10 +350,10 @@ public enum ProofreadParts {
         return best
     }
 
-    private static func lastWhitespace(_ cs: [Character], _ start: Int, _ limit: Int) -> Int? {
+    private static func lastWhitespace(_ cs: [Character], _ start: Int, _ limit: Int, _ spans: [Range<Int>]) -> Int? {
         var i = min(limit, cs.count - 1)
         while i > start {
-            if cs[i].isWhitespace { return i }
+            if cs[i].isWhitespace, inside(i, spans) == nil { return i }
             i -= 1
         }
         return nil
@@ -273,41 +361,53 @@ public enum ProofreadParts {
 
     // MARK: Protected spans
 
-    /// Inline code, URLs and `<…>` autolinks, as UTF-16 ranges within `text`.
-    static func protectedRanges(in text: String) -> [Range<Int>] {
-        let u = Array(text.utf16)
+    /// Inline code, URLs and `<…>` autolinks in the paragraph cs[a..<b], as Character
+    /// index ranges. A paragraph has no blank line, so code spans cannot cross one.
+    private static func protectedSpans(_ cs: [Character], _ a: Int, _ b: Int) -> [Range<Int>] {
+        var runs: [(pos: Int, len: Int)] = []
+        var j = a
+        while j < b {
+            if cs[j] == "`" {
+                let start = j
+                while j < b, cs[j] == "`" { j += 1 }
+                runs.append((start, j - start))
+            } else {
+                j += 1
+            }
+        }
+        var nextSame = [Int](repeating: -1, count: runs.count)
+        var last: [Int: Int] = [:]
+        for k in stride(from: runs.count - 1, through: 0, by: -1) {
+            nextSame[k] = last[runs[k].len] ?? -1
+            last[runs[k].len] = k
+        }
+
         var out: [Range<Int>] = []
-        let tick = u16("`")
-        var i = 0
-        while i < u.count {
-            let c = u[i]
-            if c == u16("\\") {
+        var i = a
+        var r = 0
+        while i < b {
+            let c = cs[i]
+            if c == "\\" {
                 i += 2
-            } else if c == tick {
-                var n = 0
-                while i + n < u.count, u[i + n] == tick { n += 1 }
-                var j = i + n
-                var closed: Int?
-                while j < u.count {
-                    if u[j] == tick {
-                        var m = 0
-                        while j + m < u.count, u[j + m] == tick { m += 1 }
-                        if m == n { closed = j + m; break }
-                        j += m
-                    } else {
-                        j += 1
-                    }
-                }
-                if let end = closed {
+                while i < b, cs[i - 1] == "`", cs[i] == "`" { i += 1 }  // the rest of an escaped run is literal
+            } else if c == "`" {
+                while r < runs.count, runs[r].pos < i { r += 1 }
+                guard r < runs.count, runs[r].pos == i else { i += 1; continue }
+                let n = runs[r].len
+                let k = nextSame[r]
+                if k >= 0 {
+                    let end = runs[k].pos + n
                     out.append(i..<end)
                     i = end
+                    r = k + 1
                 } else {
                     i += n
+                    r += 1
                 }
-            } else if c == u16("<"), let end = autolinkEnd(u, i) {
+            } else if c == "<", let end = autolinkEnd(cs, i, b) {
                 out.append(i..<end)
                 i = end
-            } else if c == u16("h"), let end = urlEnd(u, i) {
+            } else if c == "h", let end = urlEnd(cs, i, b) {
                 out.append(i..<end)
                 i = end
             } else {
@@ -317,37 +417,31 @@ public enum ProofreadParts {
         return out
     }
 
-    private static func isSpace(_ c: UInt16) -> Bool {
-        c == 0x20 || (0x09...0x0D).contains(c) || c == 0x85 || c == 0xA0 || c == 0x2028 || c == 0x2029 || c == 0x3000
-    }
-
-    private static func autolinkEnd(_ u: [UInt16], _ i: Int) -> Int? {
+    private static func autolinkEnd(_ cs: [Character], _ i: Int, _ b: Int) -> Int? {
         var j = i + 1
         var sawColonOrAt = false
-        while j < u.count {
-            let c = u[j]
-            if c == u16(">") { return sawColonOrAt && j > i + 2 ? j + 1 : nil }
-            if isSpace(c) || c == u16("<") { return nil }
-            if c == u16(":") || c == u16("@") { sawColonOrAt = true }
+        while j < b {
+            let c = cs[j]
+            if c == ">" { return sawColonOrAt && j > i + 2 ? j + 1 : nil }
+            if c.isWhitespace || c == "<" { return nil }
+            if c == ":" || c == "@" { sawColonOrAt = true }
             j += 1
         }
         return nil
     }
 
-    private static func urlEnd(_ u: [UInt16], _ i: Int) -> Int? {
+    private static func urlEnd(_ cs: [Character], _ i: Int, _ b: Int) -> Int? {
         for prefix in ["http://", "https://"] {
-            let p = Array(prefix.utf16)
-            guard i + p.count < u.count, Array(u[i..<(i + p.count)]) == p else { continue }
+            let p = Array(prefix)
+            guard i + p.count < b, Array(cs[i..<(i + p.count)]) == p else { continue }
             // Not the tail of a longer word such as "xhttp://".
-            if i > 0, let prev = UnicodeScalar(u[i - 1]), prev.properties.isAlphabetic { return nil }
+            if i > 0, cs[i - 1].isLetter { return nil }
             var j = i + p.count
-            while j < u.count, !isSpace(u[j]), u[j] != u16(")"), u[j] != u16(">") { j += 1 }
+            while j < b, !cs[j].isWhitespace, cs[j] != ")", cs[j] != ">" { j += 1 }
             // Trailing sentence punctuation is not part of the address.
-            while j > i + p.count, ".,;:!?\"'”’".utf16.contains(u[j - 1]) { j -= 1 }
+            while j > i + p.count, ".,;:!?\"'”’".contains(cs[j - 1]) { j -= 1 }
             return j > i + p.count ? j : nil
         }
         return nil
     }
 }
-
-private func u16(_ s: Unicode.Scalar) -> UInt16 { UInt16(s.value) }

@@ -107,3 +107,54 @@ struct ProofreadPartsTests {
         #expect(ProofreadParts.cut("```\ncode\n```\n", isMarkdown: true, budget: 100).isEmpty)
     }
 }
+
+struct ProofreadPartsContainerTests {
+    private func protectedTexts(_ p: ProofreadPart) -> [String] {
+        let u = Array(p.text.utf16)
+        return p.protectedOffsets.map { String(decoding: u[$0], as: UTF16.self) }
+    }
+
+    @Test func aCutNeverLandsInsideACodeSpan() {
+        let parts = ProofreadParts.cut("Say hi. Use `e.g. foo bar` now. Done.", isMarkdown: true, budget: 20)
+        #expect(parts.map(\.text) == ["Say hi.", "Use `e.g. foo bar`", "now. Done."])
+        #expect(parts[0].protectedOffsets.isEmpty)
+        #expect(protectedTexts(parts[1]) == ["`e.g. foo bar`"])
+        #expect(parts[2].protectedOffsets.isEmpty)
+    }
+
+    @Test func aSpanLongerThanTheBudgetKeepsEveryPieceProtected() {
+        let url = "https://example.com/" + String(repeating: "a", count: 10)
+        let parts = ProofreadParts.cut("see \(url) end", isMarkdown: true, budget: 10)
+        #expect(parts.map(\.text) == ["see", "https://ex", "ample.com/", "aaaaaaaaaa", "end"])
+        #expect(parts[0].protectedOffsets.isEmpty)
+        for p in parts[1...3] { #expect(p.protectedOffsets == [0..<10]) }
+        #expect(parts[4].protectedOffsets.isEmpty)
+    }
+
+    @Test func strayBackticksDoNotProtectProseBetweenThem() {
+        let parts = ProofreadParts.cut("a `b\n\nc d\n\ne `f", isMarkdown: true, budget: 1000)
+        #expect(parts.count == 1)
+        #expect(parts[0].protectedOffsets.isEmpty)
+    }
+
+    @Test func skipsFencesInNestedListsAndBlockQuotes() {
+        let list = "- item\n\n  - nested\n\n    ```\n    code here\n    ```\n\n- next"
+        let a = ProofreadParts.cut(list, isMarkdown: true, budget: 1000)
+        #expect(a.allSatisfy { !$0.text.contains("code here") })
+        #expect(a.contains { $0.text.contains("nested") } && a.contains { $0.text.contains("next") })
+
+        let quote = "> Quote.\n>\n> ```\n> code here\n> ```\n\nAfter."
+        let b = ProofreadParts.cut(quote, isMarkdown: true, budget: 1000)
+        #expect(b.allSatisfy { !$0.text.contains("code here") })
+        #expect(b.contains { $0.text.contains("Quote.") } && b.contains { $0.text.contains("After.") })
+    }
+
+    @Test func proofreadsLooseListContinuationsButStillMasksIndentedCode() {
+        let list = "- one\n\n    continuation paragraph\n\n- two"
+        let a = ProofreadParts.cut(list, isMarkdown: true, budget: 1000)
+        #expect(a.contains { $0.text.contains("continuation paragraph") })
+        let code = "Text.\n\n    let x = 1\n\nMore."
+        let b = ProofreadParts.cut(code, isMarkdown: true, budget: 1000)
+        #expect(b.allSatisfy { !$0.text.contains("let x") })
+    }
+}
