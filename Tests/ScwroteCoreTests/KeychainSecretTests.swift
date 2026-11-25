@@ -1,10 +1,27 @@
 import Foundation
+import Security
 import Testing
 
 @testable import ScwroteCore
 
+/// Whether this machine's login keychain can be written: a locked keychain, no
+/// default keychain, or no GUI session (as on some CI runners) can't. Probed by
+/// adding and deleting a throwaway item with the real `KeychainSecret`.
+private let keychainUsable: Bool = {
+    let probe = KeychainSecret(service: "scwrote-tests", account: UUID().uuidString)
+    defer { try? probe.delete() }
+    do {
+        try probe.write("probe")
+        return probe.read() == "probe"
+    } catch let error as KeychainError {
+        let unusable: [OSStatus] = [errSecInteractionNotAllowed, errSecNoDefaultKeychain, errSecNoSuchKeychain, errSecAuthFailed]
+        return !unusable.contains(error.status)
+    } catch { return true }
+}()
+
 @Suite struct KeychainSecretTests {
-    @Test func writesReadsReplacesAndDeletes() throws {
+    @Test(.enabled(if: keychainUsable, "needs a usable login keychain"))
+    func writesReadsReplacesAndDeletes() throws {
         let secret = KeychainSecret(service: "scwrote-tests", account: UUID().uuidString)
         defer { try? secret.delete() }
         try secret.write("one")
@@ -16,7 +33,8 @@ import Testing
         try secret.delete()
     }
 
-    @Test func readingAMissingItemIsNil() {
+    @Test(.enabled(if: keychainUsable, "needs a usable login keychain"))
+    func readingAMissingItemIsNil() {
         #expect(KeychainSecret(service: "scwrote-tests", account: UUID().uuidString).read() == nil)
     }
 }

@@ -320,6 +320,25 @@ private final class Temp {
         #expect(plainMode & 0o600 == 0o600)
     }
 
+    @Test func tempFileIsOpenedWithTheTargetsModeBeforeAnyContents() throws {
+        let t = try Temp()
+        try t.put("{}")
+        for mode: mode_t in [0o600, 0o664, 0o666, 0o640] {
+            try FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: t.path)
+            let (fd, temp) = try SettingsFile.openTempFile(inFolder: t.base, matchingModeOf: t.path)
+            defer { close(fd); unlink(temp) }
+            var info = stat()
+            #expect(fstat(fd, &info) == 0)
+            #expect(info.st_size == 0)
+            #expect(info.st_mode & 0o7777 == mode)
+        }
+        let (fd, temp) = try SettingsFile.openTempFile(inFolder: t.base, matchingModeOf: t.base + "/missing")
+        defer { close(fd); unlink(temp) }
+        var info = stat()
+        #expect(fstat(fd, &info) == 0)
+        #expect(info.st_mode & 0o7777 == 0o644)
+    }
+
     @Test func writeKeepsA0600File0600() throws {
         let t = try Temp()
         try t.put("{}")

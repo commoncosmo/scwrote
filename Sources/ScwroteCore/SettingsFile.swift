@@ -127,18 +127,48 @@ public struct SettingsFile: Sendable {
         }
     }
 
-    /// Creates a temp file in `folder` holding `contents`, born with the mode of
-    /// `target` when that exists, so private contents are never readable by others.
+    /// Creates a temp file in `folder` holding `contents`, never readable by more
+    /// than `target` allows: see `openTempFile`.
     static func makeTempFile(contents: Data, inFolder folder: String, matchingModeOf target: String) throws -> String {
-        let temp = folder + "/.settings-" + UUID().uuidString + ".tmp"
-        var attributes: [FileAttributeKey: Any] = [:]
-        if let mode = try? FileManager.default.attributesOfItem(atPath: target)[.posixPermissions] {
-            attributes[.posixPermissions] = mode
+        let (fd, temp) = try openTempFile(inFolder: folder, matchingModeOf: target)
+        do {
+            try contents.withUnsafeBytes { buffer in
+                var offset = 0
+                while offset < buffer.count {
+                    let n = Foundation.write(fd, buffer.baseAddress! + offset, buffer.count - offset)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    offset += n
+                }
+            }
+        } catch {
+            close(fd)
+            unlink(temp)
+            throw error
         }
-        guard FileManager.default.createFile(atPath: temp, contents: contents, attributes: attributes) else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
+        close(fd)
         return temp
+    }
+
+    /// Creates an empty temp file in `folder`, open for writing, born owner-only
+    /// (0600) and then given exactly the mode of `target` (fchmod, so the umask
+    /// doesn't strip bits) before any contents exist; 0644 when `target` doesn't
+    /// exist. The caller closes the descriptor.
+    static func openTempFile(inFolder folder: String, matchingModeOf target: String) throws -> (fd: Int32, path: String) {
+        let temp = folder + "/.settings-" + UUID().uuidString + ".tmp"
+        let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        let mode: mode_t = stat(target, &info) == 0 ? info.st_mode & 0o7777 : 0o644
+        if fchmod(fd, mode) != 0 {
+            let code = errno
+            close(fd)
+            unlink(temp)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        return (fd, temp)
     }
 
     /// The parser's own message (with its line and column) when it has one.
