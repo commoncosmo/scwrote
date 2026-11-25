@@ -50,7 +50,7 @@ public final class ModelServerBackend: ModelBackend {
                 }
                 watchdog.stop()
             }
-            watchdog.start(cancelling: work)
+            watchdog.start { work.cancel() }
             continuation.onTermination = { _ in
                 work.cancel()
                 watchdog.stop()
@@ -71,29 +71,36 @@ public final class ModelServerBackend: ModelBackend {
         let status = http?.statusCode ?? 0
         watchdog.reset(timeout: idleTimeout)
 
-        guard (200..<300).contains(status) else {
+        let contentType = http?.value(forHTTPHeaderField: "Content-Type")?.lowercased()
+        let isStream = contentType?.contains("text/event-stream") ?? true
+        guard (200..<300).contains(status), isStream else {
             var body = Data()
             for try await byte in bytes {
                 body.append(byte)
                 if body.count >= Self.errorBodyLimit { break }
             }
+            if (200..<300).contains(status) {
+                // Not a stream: a JSON error is shown as such, anything else is unusable.
+                guard let message = Self.errorMessage(in: body) else { throw ModelError.malformedReply }
+                throw ModelError.http(status: status, message: message)
+            }
             throw error(status: status, body: body)
-        }
-        if http?.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("text/html") == true {
-            throw ModelError.malformedReply
         }
 
         var parser = ServerSentEventParser()
         var assembler = ToolCallAssembler()
+        var sawEvent = false
         for try await byte in bytes {
             watchdog.reset(timeout: idleTimeout)
             for data in parser.feed(CollectionOfOne(byte)) {
+                sawEvent = true
                 if OpenAIChat.isDone(data) { return }
                 for event in try OpenAIChat.decodeChunk(data, into: &assembler) {
                     continuation.yield(event)
                 }
             }
         }
+        if !sawEvent { throw ModelError.malformedReply }
     }
 
     // MARK: Models
@@ -103,7 +110,7 @@ public final class ModelServerBackend: ModelBackend {
     public func models() async throws -> [ModelInfo] {
         let ids: [String]
         do {
-            let data = try await fetch(makeRequest(path: "models", method: "GET"))
+            let data = try await fetch(makeRequest(path: "models", method: "GET", timeout: headerTimeout))
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             guard let list = object?["data"] as? [[String: Any]] else { throw ModelError.malformedReply }
             ids = list.compactMap { $0["id"] as? String }
@@ -127,7 +134,17 @@ public final class ModelServerBackend: ModelBackend {
     }
 
     private func fetch(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+        let watchdog = Watchdog(timeout: headerTimeout)
+        let work = Task { try await session.data(for: request) }
+        watchdog.start { work.cancel() }
+        defer { watchdog.stop() }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        } catch {
+            throw watchdog.hasExpired ? ModelError.timedOut : error
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw error(status: status, body: data.prefix(Self.errorBodyLimit))
@@ -137,11 +154,11 @@ public final class ModelServerBackend: ModelBackend {
 
     // MARK: Requests and errors
 
-    private func makeRequest(path: String, method: String) -> URLRequest {
+    private func makeRequest(path: String, method: String, timeout: TimeInterval? = nil) -> URLRequest {
         var request = URLRequest(url: address.baseURL.appendingPathComponent(path))
         request.httpMethod = method
         // The watchdog enforces the real timeouts; this only keeps URLSession's own from firing first.
-        request.timeoutInterval = max(headerTimeout, idleTimeout) + 30
+        request.timeoutInterval = timeout ?? max(headerTimeout, idleTimeout) + 30
         applyKey(to: &request)
         return request
     }
@@ -152,15 +169,17 @@ public final class ModelServerBackend: ModelBackend {
 
     private func error(status: Int, body: some DataProtocol) -> ModelError {
         if status == 401 || status == 403 { return .keyRejected }
-        let object = try? JSONSerialization.jsonObject(with: Data(body))
-        var message: String?
-        if let top = object as? [String: Any] {
-            message = (top["error"] as? [String: Any])?["message"] as? String ?? top["error"] as? String
-        }
+        let message = Self.errorMessage(in: body)
         if status == 404, let message, message.localizedCaseInsensitiveContains("model") {
             return .modelNotFound(model: Self.quotedName(in: message) ?? model, host: address.host)
         }
         return .http(status: status, message: message ?? "HTTP \(status)")
+    }
+
+    /// The `error.message` or `error` string of a JSON body, if it has one.
+    private static func errorMessage(in body: some DataProtocol) -> String? {
+        guard let top = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] else { return nil }
+        return (top["error"] as? [String: Any])?["message"] as? String ?? top["error"] as? String
     }
 
     /// The name inside the first pair of double quotes, as in `model "x" not found`.
@@ -184,7 +203,7 @@ public final class ModelServerBackend: ModelBackend {
 }
 
 /// Cancels a transfer that goes quiet: expires `timeout` seconds after the
-/// last `reset`, and then cancels the task it was started with.
+/// last `reset`, and then runs the cancel closure it was started with.
 private final class Watchdog: @unchecked Sendable {
     private let lock = NSLock()
     private var deadline: Date
@@ -202,14 +221,14 @@ private final class Watchdog: @unchecked Sendable {
         lock.withLock { deadline = Date().addingTimeInterval(timeout) }
     }
 
-    func start(cancelling work: Task<Void, Never>) {
+    func start(cancelling cancel: @escaping @Sendable () -> Void) {
         let ticker = Task { [self] in
             while true {
                 let wait = lock.withLock { stopped ? nil : deadline.timeIntervalSinceNow }
                 guard let wait else { return }
                 if wait <= 0 {
                     lock.withLock { expired = true }
-                    work.cancel()
+                    cancel()
                     return
                 }
                 // The deadline moves as data arrives, so look again soon rather than sleep it out.

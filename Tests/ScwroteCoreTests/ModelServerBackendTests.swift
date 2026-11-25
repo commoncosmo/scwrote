@@ -6,7 +6,7 @@ import Testing
     private let request = ModelRequest(messages: [ModelMessage(role: .user, content: "hi")])
 
     private func backend(
-        key: String? = nil, headerTimeout: TimeInterval = 0.5, idleTimeout: TimeInterval = 0.5
+        key: String? = nil, headerTimeout: TimeInterval = 5, idleTimeout: TimeInterval = 5
     ) -> ModelServerBackend {
         ModelServerBackend(
             address: ServerAddress("jethro:11434")!, model: "m", key: key,
@@ -78,7 +78,7 @@ import Testing
         StubURLProtocol.reset(["/v1/chat/completions": .init(steps: [
             .data(Data(chunk("a").utf8)), .pause(1), .data(Data(chunk("b").utf8)),
         ])])
-        #expect(await failure(backend(headerTimeout: 5, idleTimeout: 0.2)) == .timedOut)
+        #expect(await failure(backend(idleTimeout: 0.2)) == .timedOut)
     }
 
     @Test func noHeadersEndsAsTimedOut() async {
@@ -129,6 +129,28 @@ import Testing
             .data(Data("data: {\"error\":{\"message\":\"out of memory\"}}\n\n".utf8)),
         ])])
         #expect(await failure(backend()) == .http(status: 200, message: "out of memory"))
+    }
+
+    @Test func aJSONReplyThatIsNotAStreamIsAnError() async {
+        StubURLProtocol.reset(["/v1/chat/completions": .body("{\"error\":{\"message\":\"nope\"}}")])
+        #expect(await failure(backend()) == .http(status: 200, message: "nope"))
+        StubURLProtocol.reset(["/v1/chat/completions": .body("{\"choices\":[]}")])
+        #expect(await failure(backend()) == .malformedReply)
+    }
+
+    @Test func aStreamWithNoEventsIsAnError() async {
+        StubURLProtocol.reset(["/v1/chat/completions": .init(headers: [:], steps: [.data(Data(": hi\n\n".utf8))])])
+        #expect(await failure(backend()) == .malformedReply)
+    }
+
+    @Test func modelListTimesOutWhenTheServerNeverAnswers() async {
+        StubURLProtocol.reset(["/v1/models": .init(headerDelay: 1)])
+        do {
+            _ = try await backend(headerTimeout: 0.2).models()
+            Issue.record("expected a timeout")
+        } catch {
+            #expect(error as? ModelError == .timedOut)
+        }
     }
 
     @Test func listsModelsAndMarksOllamaCloudOnes() async throws {
