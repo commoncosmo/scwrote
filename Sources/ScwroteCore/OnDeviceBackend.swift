@@ -68,8 +68,11 @@ public struct OnDeviceBackend: ModelBackend {
     ///
     /// macOS 26 throws `LanguageModelSession.GenerationError`; macOS 27 throws
     /// `LanguageModelError`, `GeneratedContent.ParsingError` and
-    /// `SystemLanguageModel.Error` instead, so both are handled.
+    /// `SystemLanguageModel.Error` instead, so both are handled. Those types
+    /// exist only in the macOS 27 SDK, which ships with Swift 6.4; an older
+    /// toolchain (CI's Xcode 26) compiles just the macOS 26 path.
     static func map(_ error: Error) -> Error {
+        #if compiler(>=6.4)
         if #available(macOS 27, *) {
             switch error {
             case let error as LanguageModelError:
@@ -84,6 +87,7 @@ public struct OnDeviceBackend: ModelBackend {
                 break
             }
         }
+        #endif
         guard let error = error as? LanguageModelSession.GenerationError else { return error }
         switch error {
         case .exceededContextWindowSize: return ModelError.cutOff

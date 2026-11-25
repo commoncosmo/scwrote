@@ -56,6 +56,8 @@ struct OnDeviceBackendTests {
         #expect(OnDeviceBackend.map(GenerationError.rateLimited(context)) is GenerationError)
     }
 
+    // These types exist only in the macOS 27 SDK, which ships with Swift 6.4.
+    #if compiler(>=6.4)
     @Test func mapsMacOS27Errors() throws {
         guard #available(macOS 27, *) else { return }
         let overflow = LanguageModelError.contextSizeExceeded(
@@ -66,6 +68,7 @@ struct OnDeviceBackendTests {
             == .onDeviceUnavailable(reason: "Apple's model is still downloading"))
         #expect(OnDeviceBackend.map(LanguageModelSession.Error.concurrentRequests) is LanguageModelSession.Error)
     }
+    #endif
 
     @Test func leavesOtherErrorsAlone() {
         #expect(mapped(ModelError.timedOut) == .timedOut)
