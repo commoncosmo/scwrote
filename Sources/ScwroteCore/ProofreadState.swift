@@ -60,7 +60,8 @@ public struct ProofreadState: Equatable, Sendable {
     }
 
     public struct Item: Equatable, Sendable {
-        public let suggestion: Suggestion
+        /// Its range moves as accepted edits before it change the text's length.
+        public internal(set) var suggestion: Suggestion
         public internal(set) var status: Status
     }
 
@@ -139,6 +140,7 @@ public struct ProofreadState: Equatable, Sendable {
 
         case .accepted(let ids):
             let changed = mark(ids, .accepted)
+            shiftRanges(after: changed)
             guard let selected, changed.contains(selected) else { return .none }
             return selectNextPending()
 
@@ -182,6 +184,25 @@ public struct ProofreadState: Equatable, Sendable {
         let order = Array(items.indices.dropFirst(selected + 1)) + Array(items.indices.prefix(selected))
         guard let next = order.first(where: { items[$0].status == .pending }) else { return .none }
         return select(next)
+    }
+
+    /// The window made the edits of the items at these indices: each one that
+    /// changed the text's length moves the remembered ranges of the items
+    /// starting at or after its end by as much, so they're found where they
+    /// now are. A range that ends up wrong (the user undid an edit) only
+    /// sends relocation back to searching.
+    private mutating func shiftRanges(after accepted: [Int]) {
+        let edits = accepted.map { items[$0].suggestion }.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        for edit in edits.reversed() {
+            let delta = edit.replacement.utf16.count - edit.original.utf16.count
+            guard delta != 0 else { continue }
+            for i in items.indices where items[i].suggestion.range.lowerBound >= edit.range.upperBound {
+                let s = items[i].suggestion
+                items[i].suggestion = Suggestion(
+                    id: s.id, range: (s.range.lowerBound + delta)..<(s.range.upperBound + delta),
+                    original: s.original, replacement: s.replacement, reason: s.reason)
+            }
+        }
     }
 
     /// Sets the status of the pending or skipped items with these ids; returns

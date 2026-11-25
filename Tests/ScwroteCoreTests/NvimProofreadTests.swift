@@ -456,6 +456,45 @@ final class NvimProofreadTests {
         #expect(try text() == "cafe the 🙂 a sentence end")
     }
 
+    /// The same words in a fenced code block nearby (never proofread) don't
+    /// stop the suggestion from applying, or the cursor from going to it.
+    @Test func acceptsAQuoteThatAlsoSitsInANearbyCodeBlock() throws {
+        let lines = ["I saw teh cat.", "", "```", "teh cat", "```"]
+        try setLines(lines)
+        let buffer = try currentBuffer()
+        let s = Suggestion(id: 1, range: 6..<13, original: "teh cat", replacement: "the cat", reason: "")
+
+        try client.showSuggestion(s, buffer: buffer)
+        #expect(try lua("return vim.api.nvim_win_get_cursor(0)") == .array([.int(1), .int(6)]))
+        let result = try client.applySuggestions([s], buffer: buffer)
+
+        #expect(result.applied == [1])
+        #expect(try text() == "I saw the cat.\n\n```\nteh cat\n```")
+    }
+
+    /// After an accept that changes the length of the text, a later
+    /// suggestion still applies where it was meant, though its quote ("its")
+    /// occurs three times nearby: the panel's state moved its span.
+    @Test func acceptsALaterSuggestionAfterALengthChangingAccept() throws {
+        let original = "Teh sentance has its typo.\nThen its here and its there."
+        try setLines(original.components(separatedBy: "\n"))
+        let buffer = try currentBuffer()
+        let second = utf16Offset(of: "its here", in: original)
+        var state = ProofreadState(fileName: "", destination: "", phase: .thinking(part: 1, of: 1))
+        _ = state.apply(.placed([
+            suggestion(1, "sentance", "sentence that", in: original),
+            Suggestion(id: 2, range: second..<second + 3, original: "its", replacement: "it's", reason: ""),
+        ], dropped: 0))
+
+        let first = try client.applySuggestions([state.items[0].suggestion], buffer: buffer)
+        #expect(first.applied == [1])
+        _ = state.apply(.accepted(ids: first.applied))
+        let later = try client.applySuggestions([state.items[1].suggestion], buffer: buffer)
+
+        #expect(later.applied == [2])
+        #expect(try text() == "Teh sentence that has its typo.\nThen it's here and its there.")
+    }
+
     @Test func showSuggestionMovesTheCursor() throws {
         var lines = (1...100).map { "line \($0)" }
         lines[59] = "café 🙂 has teh typo"

@@ -49,6 +49,36 @@ struct ProofreadStateTests {
         #expect(state.apply(.accept) == .applyEdits([suggestion(3)]))
     }
 
+    /// An accepted edit that changes the text's length moves the remembered
+    /// spans of the suggestions after it by as much, so they're found where
+    /// they now are; spans before it stay.
+    @Test func acceptingShiftsLaterRanges() {
+        func s(_ id: Int, _ range: Range<Int>, _ original: String, _ replacement: String) -> Suggestion {
+            Suggestion(id: id, range: range, original: original, replacement: replacement, reason: "")
+        }
+        var state = running()
+        _ = state.apply(.placed([
+            s(1, 0..<3, "Teh", "The"),
+            s(2, 10..<18, "sentance", "a sentence"),   // +2
+            s(3, 18..<21, "its", "it's"),              // starts at 2's end: +2
+            s(4, 30..<35, "wierd", "odd"),             // -2
+            s(5, 40..<43, "teh", "the"),
+        ], dropped: 0))
+
+        _ = state.apply(.accepted(ids: [2]))
+        #expect(state.items.map(\.suggestion.range) == [0..<3, 10..<18, 20..<23, 32..<37, 42..<45])
+
+        // Several at once, in document order; an id accepted again moves nothing.
+        _ = state.apply(.accepted(ids: [4, 3, 2]))
+        // 3 ("its" → "it's", +1) moves 4 and 5; 4 (-2) then moves 5 back.
+        #expect(state.items.map(\.suggestion.range) == [0..<3, 10..<18, 20..<23, 33..<38, 41..<44])
+        #expect(state.items.map(\.suggestion.original) == ["Teh", "sentance", "its", "wierd", "teh"])
+
+        // Out of date moves nothing.
+        _ = state.apply(.outOfDate(ids: [1]))
+        #expect(state.items[4].suggestion.range == 41..<44)
+    }
+
     @Test func noSuggestionsLine() {
         var state = running()
         _ = state.apply(.placed([], dropped: 0))

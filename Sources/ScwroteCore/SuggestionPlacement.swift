@@ -62,17 +62,32 @@ public enum SuggestionPlacement {
         return (kept, edits.count - kept.count)
     }
 
-    /// Finds the suggestion's text again in `text` (the source as it is now):
-    /// the matches of its original, folded as in `place`, that start within
-    /// `window` UTF-16 units of where it was. Exactly one gives its range;
-    /// none or several give nil.
+    /// Finds the suggestion's text again in `text` (the source as it is now).
+    /// If its remembered range still holds exactly its original, on Character
+    /// boundaries, that's it: a copy nearby that was there all along (in a
+    /// code block, another part, outside a selection) changes nothing.
+    /// Otherwise: the matches of its original, folded as in `place`, that
+    /// start within `window` UTF-16 units of where it was. Exactly one gives
+    /// its range; none or several give nil.
     public static func relocate(_ s: Suggestion, in text: String, window: Int = 2000) -> Range<Int>? {
+        if isUnchanged(s, in: text) { return s.range }
         let needle = Folded.needle(s.original)
         guard !needle.isEmpty else { return nil }
         let low = s.range.lowerBound - window, high = s.range.lowerBound + window
         let haystack = Folded(text, from: low, through: high, extraUnits: needle.count)
         let near = haystack.matches(of: needle).filter { $0.lowerBound >= low && $0.lowerBound <= high }
         return near.count == 1 ? near[0] : nil
+    }
+
+    /// Whether `text` holds exactly `s.original` at `s.range`, starting and
+    /// ending on Character boundaries.
+    private static func isUnchanged(_ s: Suggestion, in text: String) -> Bool {
+        let utf16 = text.utf16
+        guard s.range.lowerBound >= 0, s.range.upperBound <= utf16.count, !s.range.isEmpty else { return false }
+        let start = String.Index(utf16Offset: s.range.lowerBound, in: text)
+        let end = String.Index(utf16Offset: s.range.upperBound, in: text)
+        guard start.samePosition(in: text) != nil, end.samePosition(in: text) != nil else { return false }
+        return utf16[start..<end].elementsEqual(s.original.utf16)
     }
 
     // MARK: Replacement text

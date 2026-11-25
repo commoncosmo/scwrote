@@ -147,6 +147,30 @@ struct SuggestionPlacementTests {
         #expect(SuggestionPlacement.relocate(s, in: String(repeating: "x", count: 100) + text, window: 50) == nil)
     }
 
+    /// The remembered span still holding exactly the quoted text is taken as
+    /// is: a copy nearby (a code block, the next part, text outside a
+    /// selection) that was there all along doesn't make it out of date.
+    @Test func relocateKeepsTheRememberedSpanWhenItStillHoldsTheText() {
+        let text = "I saw teh cat.\n\n```\nteh cat\n```"
+        let s = Suggestion(id: 1, range: 6..<13, original: "teh cat", replacement: "the cat", reason: "")
+        #expect(SuggestionPlacement.relocate(s, in: text) == 6..<13)
+        // The text at the span changed: searched for, and two copies are too many.
+        #expect(SuggestionPlacement.relocate(s, in: "I saw a teh cat.\n\n```\nteh cat\n```") == nil)
+        // Moved, with one copy left nearby: found by the search as before.
+        #expect(SuggestionPlacement.relocate(s, in: "Then I saw teh cat.") == 11..<18)
+    }
+
+    /// A span that matches by UTF-16 units but starts inside a Character
+    /// (here a combining accent's base) isn't taken.
+    @Test func relocateIgnoresARememberedSpanInsideACharacter() {
+        let text = "e\u{301}teh"
+        let s = Suggestion(id: 1, range: 1..<5, original: "\u{301}teh", replacement: "the", reason: "")
+        #expect(SuggestionPlacement.relocate(s, in: text) == nil)
+        // Past the end of the text: searched for.
+        let gone = Suggestion(id: 2, range: 40..<43, original: "teh", replacement: "the", reason: "")
+        #expect(SuggestionPlacement.relocate(gone, in: "a teh") == 2..<5)
+    }
+
     @Test func relocateMatchesAcrossChangedWhitespace() {
         let text = "Keep files outside\nthe browser here."
         let s = try! #require(SuggestionPlacement.place(
