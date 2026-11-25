@@ -17,7 +17,8 @@ public struct ProofreadRunner: Sendable {
     /// and no later part is sent. Suggestion ids increase across parts.
     ///
     /// Cancelling the consuming task stops the request in flight and ends the
-    /// stream without `.failed` or `.finished`.
+    /// stream without `.failed` or `.finished`. A request the backend
+    /// cancels on its own is a failure, so the run always ends visibly.
     public func run(parts: [ProofreadPart]) -> AsyncStream<ProofreadEvent> {
         AsyncStream { continuation in
             let task = Task {
@@ -31,6 +32,7 @@ public struct ProofreadRunner: Sendable {
     private func proofread(_ parts: [ProofreadPart], into continuation: AsyncStream<ProofreadEvent>.Continuation) async {
         var nextID = 1
         for (index, part) in parts.enumerated() {
+            if Task.isCancelled { return }
             let number = index + 1
             continuation.yield(.thinking(part: number, of: parts.count))
             do {
@@ -58,7 +60,7 @@ public struct ProofreadRunner: Sendable {
                 nextID += kept.count
                 continuation.yield(.placed(kept, dropped: dropped))
             } catch {
-                if Task.isCancelled || Self.isCancellation(error) { return }
+                if Task.isCancelled { return }
                 continuation.yield(.failed(Self.message(for: error)))
                 return
             }
@@ -66,13 +68,14 @@ public struct ProofreadRunner: Sendable {
         continuation.yield(.finished)
     }
 
-    private static func isCancellation(_ error: any Error) -> Bool {
-        error is CancellationError || (error as? URLError)?.code == .cancelled
-    }
-
-    /// The text to show for a failure: a `ModelError`'s own wording, else the
-    /// error's description.
+    /// The text to show for a failure: a `ModelError`'s own wording, a plain
+    /// line for a cancellation the user didn't ask for, else the error's
+    /// description.
     private static func message(for error: any Error) -> String {
-        (error as? ModelError)?.message ?? error.localizedDescription
+        if let error = error as? ModelError { return error.message }
+        if error is CancellationError || (error as? URLError)?.code == .cancelled {
+            return "The request was cancelled."
+        }
+        return error.localizedDescription
     }
 }

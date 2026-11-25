@@ -13,6 +13,14 @@ private final class FakeBackend: ModelBackend {
         case fails(any Error)
         /// Yields the events, then never finishes.
         case hangs([ModelEvent])
+        /// Yields the events, then waits, throwing `CancellationError` in the
+        /// consumer's task when it is cancelled (as a URL load does).
+        case throwsWhenCancelled([ModelEvent])
+    }
+
+    private final class Queue: Sendable {
+        let events: Mutex<[ModelEvent]>
+        init(_ events: [ModelEvent]) { self.events = Mutex(events) }
     }
 
     private struct Record {
@@ -35,6 +43,14 @@ private final class FakeBackend: ModelBackend {
             return r.requests.count - 1
         }
         let script = index < scripts.count ? scripts[index] : .fails(ModelError.malformedReply)
+        if case .throwsWhenCancelled(let events) = script {
+            let queue = Queue(events)
+            return AsyncThrowingStream(unfolding: {
+                if let event = queue.events.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { return event }
+                try await Task.sleep(for: .seconds(60))
+                return nil
+            })
+        }
         return AsyncThrowingStream { continuation in
             switch script {
             case .events(let events):
@@ -42,6 +58,8 @@ private final class FakeBackend: ModelBackend {
                 continuation.finish()
             case .fails(let error):
                 continuation.finish(throwing: error)
+            case .throwsWhenCancelled:
+                continuation.finish()
             case .hangs(let events):
                 continuation.onTermination = { termination in
                     if case .cancelled = termination { self.record.withLock { $0.terminatedEarly = true } }
@@ -144,13 +162,35 @@ struct ProofreadRunnerTests {
             == .failed("The pipe broke."))
     }
 
-    @Test func aCancelledLoadEndsTheRunQuietly() async {
+    /// A backend that gives up on its own (an invalidated session, say) ends
+    /// the run as a failure, so the panel never waits forever.
+    @Test func aCancellationNobodyAskedForFails() async {
         let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
         for error in [CancellationError() as any Error, URLError(.cancelled)] {
             let backend = FakeBackend([.fails(error)])
             #expect(await collect(ProofreadRunner(backend: backend, allowsThinking: true), [part])
-                == [.thinking(part: 1, of: 1)])
+                == [.thinking(part: 1, of: 1), .failed("The request was cancelled.")])
         }
+    }
+
+    @Test func cancellingWhileTheBackendThrowsEndsQuietly() async {
+        let parts = (0..<2).map { ProofreadPart(text: "Part \($0).", startOffset: $0 * 10, protectedOffsets: []) }
+        let backend = FakeBackend([.throwsWhenCancelled([.text(#"{"edits""#)]), .events(reply([]))])
+        let runner = ProofreadRunner(backend: backend, allowsThinking: true)
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+
+        let consumer = Task {
+            var events: [ProofreadEvent] = []
+            for await event in runner.run(parts: parts) {
+                events.append(event)
+                if case .partStarted = event { startedContinuation.yield() }
+            }
+            return events
+        }
+        for await _ in started { break }
+        consumer.cancel()
+        #expect(await consumer.value == [.thinking(part: 1, of: 2), .partStarted(1, of: 2)])
+        #expect(backend.requests.count == 1)
     }
 
     @Test func runWithNoPartsFinishesWithoutCallingTheModel() async {
