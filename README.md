@@ -541,9 +541,12 @@ Two kinds of model can do it, chosen on Settings > AI:
   single-word names count as your own).
 
 With nothing chosen, scwrote uses the on-device model when it's available, and
-the server otherwise. If the choice isn't usable (no address, no model, the
+the server otherwise; setting a server's address or model on the AI page
+chooses the server. If the choice isn't usable (no address, no model, the
 on-device model unavailable), the panel says what to set up and has an Open AI
-Settings button.
+Settings button. A server that can't be reached stops the run before any text
+is sent. One that's slow to start its reply (Ollama loading a large model) is
+given up to two minutes, as is any pause in a reply.
 
 In `settings.json`, as the AI page writes them:
 
@@ -574,9 +577,10 @@ selection, cut into parts at blank lines and sentence ends (about 3,000
 characters each for a server, 1,500 on-device), each part in its own request.
 In Markdown files (`.md`, `.markdown`) fenced and indented code blocks, front
 matter and HTML blocks aren't sent at all, and inline code and URLs are sent
-but never edited. The panel names where the text goes: `On-device`,
-`<model> on <host>`, or `<model> on <host> (cloud)`, which is an Ollama cloud
-model, so your text leaves your machine.
+but never edited. The panel names where the text goes: `On-device` (it stays
+on your Mac), `<model> on <host>` (it goes to that server), or
+`<model> on <host> (cloud)`, an Ollama cloud model: the server sends your text
+on to Ollama's cloud.
 
 ### The panel
 
@@ -590,7 +594,7 @@ With the panel focused:
 | A | accept all that are left |
 | Esc | cancel a run that's going; otherwise back to the editor |
 
-Clicking a suggestion selects it. Done closes the panel, drops the remaining
+Clicking a suggestion selects it, and double-clicking accepts it. Done closes the panel, drops the remaining
 suggestions and brings the preview back (or hides the pane, if it was hidden
 before). Cmd+2 hides the panel and brings it back, as it does the preview.
 
