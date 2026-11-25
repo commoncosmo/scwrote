@@ -173,6 +173,19 @@ import Testing
         #expect(models == [ModelInfo(id: "a", isCloud: false), ModelInfo(id: "b", isCloud: true)])
     }
 
+    @Test func readsApiTagsUnderTheAddressesPathWithTheKey() async throws {
+        StubURLProtocol.reset([
+            "/ollama/v1/models": .body("{\"data\":[{\"id\":\"a\"}]}"),
+            "/ollama/api/tags": .body("{\"models\":[{\"name\":\"a\",\"remote_host\":\"https://ollama.com:443\"}]}"),
+        ])
+        let backend = ModelServerBackend(
+            address: ServerAddress("https://h/ollama/v1")!, model: "a", key: "k", session: StubURLProtocol.session())
+        #expect(try await backend.models() == [ModelInfo(id: "a", isCloud: true)])
+        let tags = StubURLProtocol.requests.first { $0.url?.path.hasSuffix("/api/tags") == true }
+        #expect(tags?.url?.absoluteString == "https://h/ollama/api/tags")
+        #expect(tags?.value(forHTTPHeaderField: "Authorization") == "Bearer k")
+    }
+
     @Test func listsModelsWhenApiTagsFails() async throws {
         StubURLProtocol.reset([
             "/v1/models": .body("{\"data\":[{\"id\":\"a\"},{\"id\":\"b\"}]}"),

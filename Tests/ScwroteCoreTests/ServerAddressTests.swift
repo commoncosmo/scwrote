@@ -20,6 +20,22 @@ struct ServerAddressTests {
         #expect(address.keychainAccount == "http://jethro:11434/v1")
         #expect(ServerAddress("https://example.com")!.hostAndPort == "example.com")
     }
+
+    /// Scheme and host case don't matter: the same server has one key.
+    @Test func lowercasesTheSchemeAndHost() {
+        #expect(ServerAddress("HTTP://Jethro:11434")!.baseURL.absoluteString == "http://jethro:11434/v1")
+        #expect(ServerAddress("HTTP://Jethro")!.keychainAccount == ServerAddress("jethro")!.keychainAccount)
+        #expect(ServerAddress("https://Example.COM/Ollama")!.baseURL.absoluteString == "https://example.com/Ollama/v1")
+        #expect(ServerAddress("http://[FE80::1]:11434")!.hostAndPort == "[fe80::1]:11434")
+    }
+
+    /// Ollama's own model list sits beside the OpenAI-style API, under the
+    /// same path prefix (a server behind a proxy at `/ollama`).
+    @Test func findsOllamasTagsBesideTheAPI() {
+        #expect(ServerAddress("jethro:11434")!.tagsURL.absoluteString == "http://jethro:11434/api/tags")
+        #expect(ServerAddress("https://h/ollama/v1")!.tagsURL.absoluteString == "https://h/ollama/api/tags")
+        #expect(ServerAddress("https://h/ollama")!.tagsURL.absoluteString == "https://h/ollama/api/tags")
+    }
 }
 
 struct KeyInTheClearTests {

@@ -7,7 +7,9 @@ public struct ServerAddress: Equatable, Sendable {
     public let baseURL: URL
 
     /// Accepts `host:port`, `http://host`, `https://host/v1` and the like.
-    /// Returns nil for an empty address or a scheme other than http/https.
+    /// The scheme and host are lowercased, so `HTTP://Jethro` and `jethro`
+    /// are the same server (with the same key). Returns nil for an empty
+    /// address or a scheme other than http/https.
     public init?(_ typed: String) {
         var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
@@ -20,6 +22,7 @@ public struct ServerAddress: Equatable, Sendable {
         while path.hasSuffix("/") { path.removeLast() }
         if !path.hasSuffix("/v1") { path += "/v1" }
         parts.scheme = scheme
+        parts.percentEncodedHost = parts.percentEncodedHost?.lowercased()
         parts.path = path
         parts.query = nil
         parts.fragment = nil
@@ -77,10 +80,12 @@ public struct ServerAddress: Equatable, Sendable {
     /// The key under which this server's API key is stored.
     public var keychainAccount: String { baseURL.absoluteString }
 
-    /// The server's root without the `/v1`, for non-OpenAI endpoints.
-    var origin: URL {
+    /// Ollama's own model list, beside the OpenAI-style API: the base URL
+    /// with its trailing `/v1` replaced by `/api/tags`, so a path prefix
+    /// (a server behind a proxy at `/ollama`) is kept.
+    var tagsURL: URL {
         var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        parts.path = ""
+        parts.path = String(parts.path.dropLast("/v1".count)) + "/api/tags"
         return parts.url!
     }
 }

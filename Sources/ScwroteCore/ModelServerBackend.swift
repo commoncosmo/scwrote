@@ -121,7 +121,7 @@ public final class ModelServerBackend: ModelBackend {
         }
 
         var cloud: Set<String> = []
-        var tagsRequest = URLRequest(url: address.origin.appendingPathComponent("api/tags"))
+        var tagsRequest = URLRequest(url: address.tagsURL)
         tagsRequest.timeoutInterval = headerTimeout
         applyKey(to: &tagsRequest)
         if let data = try? await fetch(tagsRequest),
