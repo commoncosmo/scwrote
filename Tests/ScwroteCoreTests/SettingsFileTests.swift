@@ -323,20 +323,26 @@ private final class Temp {
     @Test func tempFileIsOpenedWithTheTargetsModeBeforeAnyContents() throws {
         let t = try Temp()
         try t.put("{}")
-        for mode: mode_t in [0o600, 0o664, 0o666, 0o640] {
+        for mode: mode_t in [0o600, 0o664, 0o666, 0o640, 0o4644, 0o1644] {
             try FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: t.path)
             let (fd, temp) = try SettingsFile.openTempFile(inFolder: t.base, matchingModeOf: t.path)
             defer { close(fd); unlink(temp) }
             var info = stat()
             #expect(fstat(fd, &info) == 0)
             #expect(info.st_size == 0)
-            #expect(info.st_mode & 0o7777 == mode)
+            #expect(info.st_mode & 0o7777 == mode & 0o777)
         }
+        // No target: the umask applies. Read it off a scratch file, never by changing it.
+        let scratch = t.base + "/scratch"
+        let probe = open(scratch, O_WRONLY | O_CREAT | O_EXCL, 0o666)
+        defer { close(probe); unlink(scratch) }
+        var expected = stat()
+        #expect(fstat(probe, &expected) == 0)
         let (fd, temp) = try SettingsFile.openTempFile(inFolder: t.base, matchingModeOf: t.base + "/missing")
         defer { close(fd); unlink(temp) }
         var info = stat()
         #expect(fstat(fd, &info) == 0)
-        #expect(info.st_mode & 0o7777 == 0o644)
+        #expect(info.st_mode & 0o7777 == expected.st_mode & 0o7777)
     }
 
     @Test func writeKeepsA0600File0600() throws {

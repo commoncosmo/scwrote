@@ -152,17 +152,19 @@ public struct SettingsFile: Sendable {
         return temp
     }
 
-    /// Creates an empty temp file in `folder`, open for writing, born owner-only
-    /// (0600) and then given exactly the mode of `target` (fchmod, so the umask
-    /// doesn't strip bits) before any contents exist; 0644 when `target` doesn't
-    /// exist. The caller closes the descriptor.
+    /// Creates an empty temp file in `folder`, open for writing. When `target`
+    /// exists the file is born owner-only (0600) and then given the target's
+    /// permission bits (no setuid/setgid/sticky) by fchmod, so the umask can't
+    /// strip them, before any contents exist. When it doesn't, the file is
+    /// created 0666 and the umask applies, as for any new file. The caller
+    /// closes the descriptor.
     static func openTempFile(inFolder folder: String, matchingModeOf target: String) throws -> (fd: Int32, path: String) {
         let temp = folder + "/.settings-" + UUID().uuidString + ".tmp"
-        let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         var info = stat()
-        let mode: mode_t = stat(target, &info) == 0 ? info.st_mode & 0o7777 : 0o644
-        if fchmod(fd, mode) != 0 {
+        let hasTarget = stat(target, &info) == 0
+        let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, hasTarget ? 0o600 : 0o666)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if hasTarget, fchmod(fd, info.st_mode & 0o777) != 0 {
             let code = errno
             close(fd)
             unlink(temp)
