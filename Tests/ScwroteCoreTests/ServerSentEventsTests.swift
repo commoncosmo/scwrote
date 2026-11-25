@@ -17,4 +17,28 @@ struct ServerSentEventsTests {
         var parser = ServerSentEventParser()
         #expect(parser.feed(Array(": keepalive\r\ndata: x\r\n\r\n".utf8)) == ["x"])
     }
+
+    @Test func skipsEventsWithEmptyData() {
+        var parser = ServerSentEventParser()
+        #expect(parser.feed(Array("data:\n\ndata\n\ndata: \n\ndata: y\n\n".utf8)) == ["y"])
+    }
+
+    @Test func keepsAMultibyteCharacterSplitAcrossFeeds() {
+        var parser = ServerSentEventParser()
+        let bytes = Array("data: caf\u{E9} \u{1F600}\n\n".utf8)
+        let cut = bytes.firstIndex(of: 0xC3)! + 1
+        #expect(parser.feed(bytes[..<cut]) == [])
+        #expect(parser.feed(bytes[cut...]) == ["caf\u{E9} \u{1F600}"])
+        let emoji = bytes.firstIndex(of: 0xF0)! + 2
+        var again = ServerSentEventParser()
+        #expect(again.feed(bytes[..<emoji]) == [])
+        #expect(again.feed(bytes[emoji...]) == ["caf\u{E9} \u{1F600}"])
+    }
+
+    @Test func toleratesCRLFSplitAcrossFeeds() {
+        var parser = ServerSentEventParser()
+        #expect(parser.feed(Array("data: x\r".utf8)) == [])
+        #expect(parser.feed(Array("\n\r".utf8)) == [])
+        #expect(parser.feed(Array("\n".utf8)) == ["x"])
+    }
 }

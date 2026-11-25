@@ -88,6 +88,15 @@ struct OpenAIChatTests {
         #expect(try decode("[DONE]") == [])
     }
 
+    @Test func aStreamedErrorObjectThrows() {
+        #expect(throws: ModelError.http(status: 200, message: "model crashed")) {
+            try decode(#"{"error":{"message":"model crashed","type":"server_error"}}"#)
+        }
+        #expect(throws: ModelError.http(status: 200, message: "out of memory")) {
+            try decode(#"{"error":"out of memory"}"#)
+        }
+    }
+
     @Test func malformedChunkThrows() {
         #expect(throws: ModelError.malformedReply) { try decode("not json") }
     }

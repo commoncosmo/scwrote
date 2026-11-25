@@ -21,8 +21,11 @@ public struct ServerSentEventParser: Sendable {
             let text = String(decoding: line, as: UTF8.self)
             line.removeAll(keepingCapacity: true)
             if text.isEmpty {
-                if !data.isEmpty { events.append(data.joined(separator: "\n")) }
+                let payload = data.joined(separator: "\n")
+                if !payload.isEmpty { events.append(payload) }
                 data.removeAll()
+            } else if text == "data" {
+                data.append("")
             } else if text.hasPrefix("data:") {
                 var value = text.dropFirst("data:".count)
                 if value.hasPrefix(" ") { value = value.dropFirst() }
