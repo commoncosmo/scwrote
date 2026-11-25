@@ -11,6 +11,10 @@ struct ModelInterfaceTests {
             == "The model's reply was cut off or malformed. Its context may be too small for this part.")
         #expect(ModelError.malformedReply.message == "The model's reply wasn't in the expected form.")
         #expect(ModelError.http(status: 500, message: "boom").message == "The server answered 500: boom")
+        #expect(ModelError.http(status: 502, message: nil).message
+            == "The server answered 502. Check the address in Settings, AI.")
+        #expect(ModelError.serverError(message: "out of memory").message
+            == "The server reported an error: out of memory")
         #expect(ModelError.keyRejected.message == "The server rejected the key. Check it in Settings, AI.")
         #expect(ModelError.onDeviceUnavailable(reason: "not enabled").message
             == "On-device model unavailable: not enabled")

@@ -54,7 +54,7 @@ public enum OpenAIChat {
         }
         if let error = object["error"] {
             let message = (error as? [String: Any])?["message"] as? String ?? error as? String ?? "Unknown error"
-            throw ModelError.http(status: 200, message: message)
+            throw ModelError.serverError(message: message)
         }
         guard let choice = (object["choices"] as? [[String: Any]])?.first else { return [] }
         var events: [ModelEvent] = []

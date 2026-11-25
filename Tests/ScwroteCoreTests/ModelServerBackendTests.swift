@@ -104,7 +104,7 @@ import Testing
     @Test func htmlErrorPageBecomesHTTPError() async {
         StubURLProtocol.reset(["/v1/chat/completions":
             .body("<html><body>Bad gateway</body></html>", status: 502, contentType: "text/html")])
-        #expect(await failure(backend()) == .http(status: 502, message: "HTTP 502"))
+        #expect(await failure(backend()) == .http(status: 502, message: nil))
     }
 
     @Test func jsonErrorBodyIsShown() async {
@@ -126,7 +126,7 @@ import Testing
 
     @Test func notFoundWithoutModelIsAnHTTPError() async {
         StubURLProtocol.reset(["/v1/chat/completions": .body("404 page not found", status: 404, contentType: "text/plain")])
-        #expect(await failure(backend()) == .http(status: 404, message: "HTTP 404"))
+        #expect(await failure(backend()) == .http(status: 404, message: nil))
     }
 
     @Test func rejectedKeyBecomesKeyRejected() async {
@@ -138,12 +138,12 @@ import Testing
         StubURLProtocol.reset(["/v1/chat/completions": .init(steps: [
             .data(Data("data: {\"error\":{\"message\":\"out of memory\"}}\n\n".utf8)),
         ])])
-        #expect(await failure(backend()) == .http(status: 200, message: "out of memory"))
+        #expect(await failure(backend()) == .serverError(message: "out of memory"))
     }
 
     @Test func aJSONReplyThatIsNotAStreamIsAnError() async {
         StubURLProtocol.reset(["/v1/chat/completions": .body("{\"error\":{\"message\":\"nope\"}}")])
-        #expect(await failure(backend()) == .http(status: 200, message: "nope"))
+        #expect(await failure(backend()) == .serverError(message: "nope"))
         StubURLProtocol.reset(["/v1/chat/completions": .body("{\"choices\":[]}")])
         #expect(await failure(backend()) == .malformedReply)
     }

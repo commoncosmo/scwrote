@@ -89,10 +89,10 @@ struct OpenAIChatTests {
     }
 
     @Test func aStreamedErrorObjectThrows() {
-        #expect(throws: ModelError.http(status: 200, message: "model crashed")) {
+        #expect(throws: ModelError.serverError(message: "model crashed")) {
             try decode(#"{"error":{"message":"model crashed","type":"server_error"}}"#)
         }
-        #expect(throws: ModelError.http(status: 200, message: "out of memory")) {
+        #expect(throws: ModelError.serverError(message: "out of memory")) {
             try decode(#"{"error":"out of memory"}"#)
         }
     }

@@ -80,7 +80,10 @@ public enum ModelEvent: Equatable, Sendable {
 /// A failure talking to a model, with the text to show the user.
 public enum ModelError: Error, Equatable, Sendable {
     case cantReach(hostAndPort: String)
-    case http(status: Int, message: String)
+    /// An error status, with the server's own message if it gave one.
+    case http(status: Int, message: String?)
+    /// An error the server reported in a successful reply (as a streamed event).
+    case serverError(message: String)
     case modelNotFound(model: String, host: String)
     case keyRejected
     case cutOff
@@ -93,8 +96,12 @@ public enum ModelError: Error, Equatable, Sendable {
         switch self {
         case .cantReach(let hostAndPort):
             "Couldn't reach \(hostAndPort). Check the address in Settings, AI."
-        case .http(let status, let message):
+        case .http(let status, let message?):
             "The server answered \(status): \(message)"
+        case .http(let status, nil):
+            "The server answered \(status). Check the address in Settings, AI."
+        case .serverError(let message):
+            "The server reported an error: \(message)"
         case .modelNotFound(let model, let host):
             "The model \(model) isn't on \(host)."
         case .keyRejected:

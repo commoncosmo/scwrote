@@ -84,7 +84,7 @@ public final class ModelServerBackend: ModelBackend {
             if (200..<300).contains(status) {
                 // Not a stream: a JSON error is shown as such, anything else is unusable.
                 guard let message = Self.errorMessage(in: body) else { throw ModelError.malformedReply }
-                throw ModelError.http(status: status, message: message)
+                throw ModelError.serverError(message: message)
             }
             throw error(status: status, body: body)
         }
@@ -175,7 +175,7 @@ public final class ModelServerBackend: ModelBackend {
         if status == 404, let message, message.localizedCaseInsensitiveContains("model") {
             return .modelNotFound(model: Self.quotedName(in: message) ?? model, host: address.host)
         }
-        return .http(status: status, message: message ?? "HTTP \(status)")
+        return .http(status: status, message: message)
     }
 
     /// The `error.message` or `error` string of a JSON body, if it has one.
