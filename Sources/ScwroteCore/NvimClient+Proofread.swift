@@ -54,20 +54,23 @@ extension NvimClient {
     /// Reads `buffer` again, finds each suggestion's text in it
     /// (`SuggestionPlacement.relocate`) and replaces the ones it finds, all
     /// as one undo step of their own. A suggestion that isn't found, or that
-    /// overlaps one earlier in the document, is out of date. If the buffer
-    /// isn't in the current window it is put there first; the user's other
-    /// windows stay as they are. A wiped or unloaded buffer: all out of
-    /// date, nothing changes. Both lists keep the order given.
+    /// overlaps one earlier in the document, or that touches a line that
+    /// isn't valid UTF-8 (its byte columns can't be known), is out of date.
+    /// The buffer is brought up first: a window already showing it gets the
+    /// focus, otherwise the current window switches to it. A wiped or
+    /// unloaded buffer: all out of date, nothing changes. Both lists keep the
+    /// order given.
     public func applySuggestions(_ suggestions: [Suggestion], buffer: Int) throws
         -> (applied: [Int], outOfDate: [Int])
     {
         // The buffer may change between reading it and editing it (the user
-        // typing): the edit checks it didn't, and otherwise starts over.
+        // typing, or an autocmd run by bringing the buffer up): the edit
+        // checks it didn't, and otherwise starts over.
         for _ in 0..<5 {
-            guard let (lines, tick) = try bufferLines(buffer) else { break }
-            let grid = LineGrid(lines)
+            guard let grid = try bufferGrid(buffer) else { break }
             let located = suggestions.compactMap { s in
-                SuggestionPlacement.relocate(s, in: grid.text).map { (id: s.id, range: $0, replacement: s.replacement) }
+                SuggestionPlacement.relocate(s, in: grid.text)
+                    .flatMap { grid.isSafe($0) ? (id: s.id, range: $0, replacement: s.replacement) : nil }
             }
             var kept: [(id: Int, range: Range<Int>, replacement: String)] = []
             for s in located.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
@@ -84,11 +87,14 @@ extension NvimClient {
                 let start = grid.position(of: s.range.lowerBound), end = grid.position(of: s.range.upperBound)
                 return .array([
                     .int(Int64(start.row)), .int(Int64(start.byte)), .int(Int64(end.row)), .int(Int64(end.byte)),
-                    .array(s.replacement.split(separator: "\n", omittingEmptySubsequences: false).map { .string(String($0)) }),
+                    // Split on scalars: "\r\n" is one Character, but nvim's lines
+                    // break at every "\n".
+                    .array(s.replacement.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false)
+                        .map { .string(String($0)) }),
                 ])
             }
             if try request("nvim_exec_lua", [
-                .string(Self.applyLua), .array([.int(Int64(buffer)), .int(tick), .array(edits)]),
+                .string(Self.applyLua), .array([.int(Int64(buffer)), .int(grid.tick), .array(edits)]),
             ]) == .bool(true) {
                 return result
             }
@@ -96,28 +102,43 @@ extension NvimClient {
         return ([], suggestions.map(\.id))
     }
 
-    /// Finds the suggestion's text in `buffer` again, brings the buffer up in
-    /// the current window if it isn't there, puts the cursor at the start of
-    /// the text and centers it (`zz`). Does nothing if the text isn't found
-    /// or the buffer is gone.
+    /// Finds the suggestion's text in `buffer` again, brings the buffer up
+    /// (as `applySuggestions` does), puts the cursor at the start of the text
+    /// and centers it (`zz`); on a line that isn't valid UTF-8, at the line's
+    /// start. Does nothing if the text isn't found or the buffer is gone.
     public func showSuggestion(_ s: Suggestion, buffer: Int) throws {
-        guard let (lines, _) = try bufferLines(buffer) else { return }
-        let grid = LineGrid(lines)
-        guard let range = SuggestionPlacement.relocate(s, in: grid.text) else { return }
-        let start = grid.position(of: range.lowerBound)
+        guard let grid = try bufferGrid(buffer),
+              let range = SuggestionPlacement.relocate(s, in: grid.text) else { return }
+        var start = grid.position(of: range.lowerBound)
+        if !grid.isSafe(range.lowerBound..<range.lowerBound) { start.byte = 0 }
         _ = try request("nvim_exec_lua", [
             .string(Self.showLua), .array([.int(Int64(buffer)), .int(Int64(start.row + 1)), .int(Int64(start.byte))]),
         ])
     }
 
     /// The buffer's lines and `b:changedtick`, or nil when it's wiped or
-    /// unloaded.
-    private func bufferLines(_ buffer: Int) throws -> (lines: [String], tick: Int64)? {
+    /// unloaded. Strings arrive decoded with U+FFFD for bytes that aren't
+    /// UTF-8, which moves byte columns: nvim also reports, for each line with
+    /// non-ASCII bytes, its byte length and how many real U+FFFD it holds, and
+    /// a line where either differs from what was decoded is unsafe.
+    private func bufferGrid(_ buffer: Int) throws -> LineGrid? {
         guard case let .array(values) = try request("nvim_exec_lua", [
             .string(Self.linesLua), .array([.int(Int64(buffer))]),
-        ]), values.count == 2, let lines = Self.strings(values[0]), case let .int(tick) = values[1]
+        ]), values.count == 3, let lines = Self.strings(values[0]), case let .int(tick) = values[1],
+            case let .array(checks) = values[2]
         else { return nil }
-        return (lines, tick)
+        var unsafe = Set<Int>()
+        for check in checks {
+            guard case let .array(c) = check, c.count == 3, case let .int(row) = c[0],
+                  case let .int(bytes) = c[1], case let .int(replacements) = c[2],
+                  lines.indices.contains(Int(row))
+            else { continue }
+            let line = lines[Int(row)]
+            if line.utf8.count != bytes || line.unicodeScalars.count(where: { $0 == "\u{FFFD}" }) != replacements {
+                unsafe.insert(Int(row))
+            }
+        }
+        return LineGrid(lines, tick: tick, unsafeRows: unsafe)
     }
 
     private static func strings(_ value: MessagePackValue) -> [String]? {
@@ -142,21 +163,51 @@ extension NvimClient {
     private static let linesLua = """
         local buf = ...
         if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then return vim.NIL end
-        return { vim.api.nvim_buf_get_lines(buf, 0, -1, false), vim.api.nvim_buf_get_changedtick(buf) }
+        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        local checks = {}
+        for i, line in ipairs(lines) do
+          if line:find("[\\128-\\255]") then
+            local _, replacements = line:gsub("\\239\\191\\189", "")
+            table.insert(checks, { i - 1, #line, replacements })
+          end
+        end
+        return { lines, vim.api.nvim_buf_get_changedtick(buf), checks }
         """
 
     /// Edits come last to first, so each one's positions are still those of
-    /// the text they were computed from. Setting 'undolevels' (even to its own
-    /// value) closes the undo block, so these edits are one step of their own,
-    /// apart from typing before or after them in Insert mode.
+    /// the text they were computed from. Returns false, having changed no
+    /// text, when the buffer is gone, its text changed since it was read
+    /// (checked again after bringing it up and after the first 'undolevels'
+    /// set, since autocmds can edit it), or an edit doesn't fit it. Setting
+    /// 'undolevels' (even to its own value) closes the undo block, so these
+    /// edits are one step of their own, apart from typing before or after
+    /// them in Insert mode. In a 'fileformat=dos' buffer the "\r" before a
+    /// break in a replacement is part of the hidden line end, so it's dropped.
     private static let applyLua = """
         local buf, tick, edits = ...
-        if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf)
-            or vim.api.nvim_buf_get_changedtick(buf) ~= tick then
-          return false
+        local function unchanged()
+          return vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf)
+            and vim.api.nvim_buf_get_changedtick(buf) == tick
         end
-        if vim.api.nvim_win_get_buf(0) ~= buf then vim.api.nvim_win_set_buf(0, buf) end
+        if not unchanged() then return false end
+        local count = vim.api.nvim_buf_line_count(buf)
+        local dos = vim.bo[buf].fileformat == "dos"
+        for _, e in ipairs(edits) do
+          local sr, sc, er, ec, pieces = e[1], e[2], e[3], e[4], e[5]
+          if sr < 0 or er >= count or sr > er then return false end
+          local first = vim.api.nvim_buf_get_lines(buf, sr, sr + 1, true)[1]
+          local last = vim.api.nvim_buf_get_lines(buf, er, er + 1, true)[1]
+          if sc < 0 or sc > #first or ec < 0 or ec > #last or (sr == er and sc > ec) then return false end
+          for i, piece in ipairs(pieces) do
+            if dos and i < #pieces then piece = piece:gsub("\\r$", ""); pieces[i] = piece end
+            if piece:find("\\n") then return false end
+          end
+        end
+        """ + bringUpLua + """
+        bring_up(buf)
+        if not unchanged() then return false end
         vim.go.undolevels = vim.go.undolevels
+        if not unchanged() then return false end
         for _, e in ipairs(edits) do
           vim.api.nvim_buf_set_text(buf, e[1], e[2], e[3], e[4], e[5])
         end
@@ -167,9 +218,28 @@ extension NvimClient {
     private static let showLua = """
         local buf, row, col = ...
         if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_buf_is_loaded(buf) then return end
-        if vim.api.nvim_win_get_buf(0) ~= buf then vim.api.nvim_win_set_buf(0, buf) end
-        vim.api.nvim_win_set_cursor(0, { row, col })
+        """ + bringUpLua + """
+        bring_up(buf)
+        pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
         vim.cmd("normal! zz")
+        """
+
+    /// `bring_up(buf)`: nothing if the current window shows `buf`; else the
+    /// focus goes to a window (in this tab) that shows it; else the current
+    /// window switches to it. Focusing an existing window avoids two windows
+    /// on one buffer, and E37 with 'nohidden' and a modified current buffer.
+    private static let bringUpLua = """
+
+        local function bring_up(buf)
+          if vim.api.nvim_win_get_buf(0) == buf then return end
+          local win = vim.fn.bufwinid(buf)
+          if win ~= -1 then
+            vim.api.nvim_set_current_win(win)
+          else
+            vim.api.nvim_win_set_buf(0, buf)
+          end
+        end
+
         """
 }
 
@@ -178,10 +248,16 @@ extension NvimClient {
 private struct LineGrid {
     let lines: [String]
     let text: String
+    /// The buffer's `b:changedtick` when the lines were read.
+    let tick: Int64
+    /// Rows whose decoded text doesn't match nvim's bytes.
+    private let unsafeRows: Set<Int>
     /// UTF-16 offset in `text` where each line starts.
     private let starts: [Int]
 
-    init(_ lines: [String]) {
+    init(_ lines: [String], tick: Int64 = 0, unsafeRows: Set<Int> = []) {
+        self.tick = tick
+        self.unsafeRows = unsafeRows
         self.lines = lines.isEmpty ? [""] : lines
         text = self.lines.joined(separator: "\n")
         var starts: [Int] = []
@@ -191,6 +267,12 @@ private struct LineGrid {
             offset += line.utf16.count + 1
         }
         self.starts = starts
+    }
+
+    /// Whether no row that `range` touches is unsafe.
+    func isSafe(_ range: Range<Int>) -> Bool {
+        unsafeRows.isEmpty
+            || !(position(of: range.lowerBound).row...position(of: range.upperBound).row).contains(where: unsafeRows.contains)
     }
 
     /// The row and byte column of a UTF-16 offset, which falls on a Character

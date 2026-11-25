@@ -299,17 +299,161 @@ final class NvimProofreadTests {
         #expect(try lua("return vim.api.nvim_buf_get_lines(\(other), 0, -1, false)") == .array([.string("other teh")]))
     }
 
-    @Test func bringsTheBufferUpInTheCurrentWindowLeavingOthersAlone() throws {
+    @Test func focusesAWindowAlreadyShowingTheBuffer() throws {
         try setLines(["This is teh text."])
         let buffer = try currentBuffer()
+        let shown = try lua("return vim.api.nvim_get_current_win()")
         _ = try lua("vim.cmd('vnew')")
-        let window = try lua("return vim.api.nvim_get_current_win()")
+        guard case let .int(other) = try lua("return vim.api.nvim_get_current_win()") else {
+            Issue.record("no window"); return
+        }
+        let otherBuffer = try currentBuffer()
 
-        _ = try client.applySuggestions([suggestion(1, "teh", "the", in: "This is teh text.")], buffer: buffer)
+        let result = try client.applySuggestions([suggestion(1, "teh", "the", in: "This is teh text.")], buffer: buffer)
+
+        #expect(result.applied == [1])
+        #expect(try lua("return #vim.api.nvim_list_wins()") == .int(2))
+        #expect(try lua("return vim.api.nvim_get_current_win()") == shown)
+        #expect(try currentBuffer() == buffer)
+        #expect(try lua("return vim.api.nvim_win_get_buf(\(other))") == .int(Int64(otherBuffer)))
+        #expect(try text() == "This is the text.")
+    }
+
+    @Test func acceptsInASplitWithNohiddenAndAModifiedCurrentBuffer() throws {
+        try setLines(["This is teh text."])
+        let buffer = try currentBuffer()
+        _ = try lua("vim.o.hidden = false")
+        _ = try lua("vim.cmd('new')")
+        _ = try lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'unsaved here' })")
+        let modified = try currentBuffer()
+
+        let result = try client.applySuggestions([suggestion(1, "teh", "the", in: "This is teh text.")], buffer: buffer)
+
+        #expect(result.applied == [1])
+        #expect(try currentBuffer() == buffer)
+        #expect(try text() == "This is the text.")
+        #expect(try lua("return vim.api.nvim_buf_get_lines(\(modified), 0, -1, false)") == .array([.string("unsaved here")]))
+        #expect(try lua("return #vim.fn.win_findbuf(\(buffer))") == .int(1))
+    }
+
+    @Test func showSuggestionFocusesAWindowAlreadyShowingTheBuffer() throws {
+        try setLines(["one", "This is teh text."])
+        let buffer = try currentBuffer()
+        let shown = try lua("return vim.api.nvim_get_current_win()")
+        _ = try lua("vim.cmd('vnew')")
+
+        try client.showSuggestion(suggestion(1, "teh", "the", in: "one\nThis is teh text."), buffer: buffer)
 
         #expect(try lua("return #vim.api.nvim_list_wins()") == .int(2))
-        #expect(try lua("return vim.api.nvim_get_current_win()") == window)
+        #expect(try lua("return vim.api.nvim_get_current_win()") == shown)
+        #expect(try lua("return vim.api.nvim_win_get_cursor(0)") == .array([.int(2), .int(8)]))
+    }
+
+    @Test func aReplacementBreaksALineEndingInCarriageReturn() throws {
+        // A 'fileformat=unix' buffer whose first line ends in "\r" (mixed line ends).
+        let original = "One long line here.\r\nEnd."
+        try setLines(["One long line here.\r", "End."])
+        let buffer = try currentBuffer()
+        let s = Suggestion(
+            id: 1, range: 9..<25, original: "line here.\r\nEnd.", replacement: "line.\r\nThe end.", reason: "")
+        let earlier = suggestion(2, "One", "Just one", in: original)
+
+        let result = try client.applySuggestions([earlier, s], buffer: buffer)
+
+        #expect(result.applied == [2, 1])
+        #expect(try lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+            == .array([.string("Just one long line.\r"), .string("The end.")]))
+    }
+
+    @Test func aDosBufferTakesNoCarriageReturnFromAReplacement() throws {
+        // nvim hides a 'fileformat=dos' line end: its lines hold no "\r".
+        try setLines(["One long line here.", "End."])
+        _ = try lua("vim.bo.fileformat = 'dos'")
+        let buffer = try currentBuffer()
+        let s = suggestion(1, "line here.", "line.\r\nAnd here.", in: "One long line here.\nEnd.")
+
+        let result = try client.applySuggestions([s], buffer: buffer)
+
+        #expect(result.applied == [1])
+        #expect(try lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+            == .array([.string("One long line."), .string("And here."), .string("End.")]))
+    }
+
+    @Test func anAutocmdEditingTheBufferWhileItIsBroughtUpDoesNotMisplaceEdits() throws {
+        let original = "This is teh text."
+        try setLines([original])
+        let buffer = try currentBuffer()
+        _ = try lua("vim.cmd('enew')")
+        _ = try client.request("nvim_exec_lua", [
+            .string("""
+                local buf = ...
+                vim.api.nvim_create_autocmd("BufEnter", { buffer = buf, once = true, callback = function()
+                  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "inserted" })
+                end })
+                """),
+            .array([.int(Int64(buffer))]),
+        ])
+
+        let result = try client.applySuggestions([suggestion(1, "teh", "the", in: original)], buffer: buffer)
+
+        #expect(result.applied == [1])
         #expect(try currentBuffer() == buffer)
+        #expect(try text() == "inserted\nThis is the text.")
+    }
+
+    @Test func anOptionSetAutocmdEditingTheBufferDoesNotMisplaceEdits() throws {
+        let original = "This is teh text."
+        try setLines([original])
+        let buffer = try currentBuffer()
+        _ = try client.request("nvim_exec_lua", [
+            .string("""
+                local buf = ...
+                vim.api.nvim_create_autocmd("OptionSet", { pattern = "undolevels", once = true, callback = function()
+                  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "inserted" })
+                end })
+                """),
+            .array([.int(Int64(buffer))]),
+        ])
+
+        let result = try client.applySuggestions([suggestion(1, "teh", "the", in: original)], buffer: buffer)
+
+        #expect(result.applied == [1])
+        #expect(try text() == "inserted\nThis is the text.")
+    }
+
+    @Test func aLineWithAnInvalidByteIsOutOfDate() throws {
+        // Byte 0xFF isn't UTF-8: the line decodes with U+FFFD, three bytes where nvim has one.
+        _ = try lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'bad \\255 teh end', 'good tset end' })")
+        let buffer = try currentBuffer()
+        let source = try client.proofreadSource()
+        let bad = suggestion(1, "teh", "the", in: source.text)
+        let good = suggestion(2, "tset", "test", in: source.text)
+        #expect(source.text == "bad \u{FFFD} teh end\ngood tset end")
+
+        let result = try client.applySuggestions([bad, good], buffer: buffer)
+
+        #expect(result.applied == [2])
+        #expect(result.outOfDate == [1])
+        #expect(try lua("return vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == 'bad \\255 teh end'") == .bool(true))
+        #expect(try lua("return vim.api.nvim_buf_get_lines(0, 1, 2, false)[1]") == .string("good test end"))
+    }
+
+    @Test func editsGoInLastToFirstSoByteShiftsDoNotMoveLaterOnes() throws {
+        // "café" → "cafe" keeps UTF-16 length but drops a byte: later edits
+        // placed from the old byte columns would land one byte off.
+        let original = "café teh 🙂 sentance end"
+        try setLines([original])
+        let buffer = try currentBuffer()
+        let suggestions = [
+            suggestion(1, "café", "cafe", in: original),
+            suggestion(2, "teh", "the", in: original),
+            suggestion(3, "sentance", "a sentence", in: original),
+        ]
+
+        let result = try client.applySuggestions(suggestions, buffer: buffer)
+
+        #expect(result.applied == [1, 2, 3])
+        #expect(try text() == "cafe the 🙂 a sentence end")
     }
 
     @Test func showSuggestionMovesTheCursor() throws {
