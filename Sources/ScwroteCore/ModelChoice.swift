@@ -10,11 +10,14 @@ public struct ModelDestination: Equatable, Sendable {
     }
 }
 
-/// The outcome of turning AI settings into a model: a backend ready to use, or
-/// a message telling the user what to set up.
+/// The outcome of turning AI settings into a model: a backend ready to use, a
+/// message telling the user what to set up, or one saying the server
+/// couldn't be reached.
 public enum ModelChoice {
     case ready(any ModelBackend, ModelDestination)
     case needsSetup(String)
+    /// The server didn't answer the model-list lookup: the message to show.
+    case failed(String)
 
     /// The line under the server settings after listing its models.
     public static func statusLine(models: Result<[ModelInfo], ModelError>, address: ServerAddress) -> String {
@@ -35,12 +38,16 @@ extension ModelChoice {
     /// on-device model is used when available, else the server.
     /// - Parameters:
     ///   - key: Looks up the server's key (from the Keychain) for an address.
-    ///   - isCloud: Whether the chosen server model runs in the cloud, for the label.
+    ///   - models: What listing the server's models gave, if it was asked:
+    ///     whether the chosen model runs in the cloud, for the label. A list
+    ///     that couldn't be read means not cloud, except that a server that
+    ///     couldn't be reached or didn't answer (`.cantReach`, `.timedOut`)
+    ///     gives `.failed`: the chat would only fail the same way, later.
     public static func resolve(
         _ ai: AISettings,
         onDevice: OnDeviceAvailability,
         key: (ServerAddress) -> String?,
-        isCloud: Bool,
+        models: Result<[ModelInfo], any Error>?,
         makeServer: (ServerAddress, String, String?) -> any ModelBackend = {
             ModelServerBackend(address: $0, model: $1, key: $2)
         },
@@ -67,6 +74,20 @@ extension ModelChoice {
         let model = ai.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else {
             return .needsSetup("Pick a model in Settings, AI.")
+        }
+        var isCloud = false
+        switch models {
+        case .success(let list)?:
+            isCloud = list.first { $0.id == model }?.isCloud ?? false
+        case .failure(let error)?:
+            switch error as? ModelError {
+            case .timedOut?, .cantReach?:
+                return .failed(ModelError.cantReach(hostAndPort: address.hostAndPort).message)
+            default:
+                break
+            }
+        case nil:
+            break
         }
         let label = "\(model) on \(address.host)" + (isCloud ? " (cloud)" : "")
         return .ready(makeServer(address, model, key(address)), ModelDestination(label: label))

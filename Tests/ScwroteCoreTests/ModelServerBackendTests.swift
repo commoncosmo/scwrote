@@ -81,9 +81,19 @@ import Testing
         #expect(await failure(backend(idleTimeout: 0.2)) == .timedOut)
     }
 
-    @Test func noHeadersEndsAsTimedOut() async {
+    /// A chat's reply may take as long to begin as the idle limit allows:
+    /// Ollama sends no headers until it has loaded the model.
+    @Test func noHeadersWithinTheIdleLimitEndsAsTimedOut() async {
         StubURLProtocol.reset(["/v1/chat/completions": .init(headerDelay: 1)])
-        #expect(await failure(backend(headerTimeout: 0.2)) == .timedOut)
+        #expect(await failure(backend(headerTimeout: 0.1, idleTimeout: 0.2)) == .timedOut)
+    }
+
+    @Test func aChatWhoseHeadersComeAfterTheHeaderTimeoutStillStreams() async throws {
+        StubURLProtocol.reset(["/v1/chat/completions": .init(headerDelay: 0.6, steps: [
+            .data(Data((chunk("a", finish: "stop") + "data: [DONE]\n\n").utf8)),
+        ])])
+        let events = try await collect(backend(headerTimeout: 0.2, idleTimeout: 5))
+        #expect(events == [.text("a"), .done(.stop)])
     }
 
     @Test func unreachableHostBecomesCantReach() async {
@@ -143,10 +153,11 @@ import Testing
         #expect(await failure(backend()) == .malformedReply)
     }
 
+    /// The model list waits only the header timeout, however long the idle limit.
     @Test func modelListTimesOutWhenTheServerNeverAnswers() async {
         StubURLProtocol.reset(["/v1/models": .init(headerDelay: 1)])
         do {
-            _ = try await backend(headerTimeout: 0.2).models()
+            _ = try await backend(headerTimeout: 0.2, idleTimeout: 5).models()
             Issue.record("expected a timeout")
         } catch {
             #expect(error as? ModelError == .timedOut)

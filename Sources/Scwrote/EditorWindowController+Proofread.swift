@@ -57,6 +57,8 @@ extension EditorWindowController {
         switch choice {
         case let .needsSetup(message):
             showProofread(ProofreadState(fileName: fileName, destination: "", phase: .needsSetup(message)))
+        case let .failed(message):
+            showProofread(ProofreadState(fileName: fileName, destination: "", phase: .failed(message)))
         case let .ready(backend, destination):
             let parts = ProofreadParts.cut(source, budget: backend.partBudget)
             guard !parts.isEmpty else {
@@ -76,7 +78,8 @@ extension EditorWindowController {
     /// The model the settings call for. A server's key comes from the
     /// Keychain and whether its model runs in the cloud from its model list,
     /// both read off the main thread; a list that can't be read means not
-    /// cloud. Neither is read when the on-device model will be used.
+    /// cloud, but a server that can't be reached ends the run there. Neither
+    /// is read when the on-device model will be used.
     private static func chooseModel(_ ai: AISettings) async -> ModelChoice {
         #if canImport(FoundationModels)
         let onDevice: OnDeviceAvailability = DebugOverrides.onDeviceUnavailable
@@ -84,16 +87,20 @@ extension EditorWindowController {
         let usesServer = ai.backend == .server || (ai.backend == nil && onDevice != .available)
         let model = ai.model.trimmingCharacters(in: .whitespacesAndNewlines)
         var key: String?
-        var isCloud = false
+        var models: Result<[ModelInfo], any Error>?
         if usesServer, let address = ServerAddress(ai.serverURL), !model.isEmpty {
-            let lookup = Task.detached { () -> (String?, Bool) in
+            let lookup = Task.detached { () -> (String?, Result<[ModelInfo], any Error>) in
                 let key = KeychainSecret(account: address.keychainAccount).read()
-                let models = try? await ModelServerBackend(address: address, model: model, key: key).models()
-                return (key, models?.first { $0.id == model }?.isCloud ?? false)
+                let server = ModelServerBackend(address: address, model: model, key: key)
+                do {
+                    return (key, .success(try await server.models()))
+                } catch {
+                    return (key, .failure(error))
+                }
             }
-            (key, isCloud) = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
+            (key, models) = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
         }
-        return ModelChoice.resolve(ai, onDevice: onDevice, key: { _ in key }, isCloud: isCloud)
+        return ModelChoice.resolve(ai, onDevice: onDevice, key: { _ in key }, models: models)
         #else
         return .needsSetup("Proofreading needs macOS with Foundation Models.")
         #endif

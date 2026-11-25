@@ -16,8 +16,10 @@ public final class ModelServerBackend: ModelBackend {
     private static let errorBodyLimit = 64 * 1024
 
     /// - Parameters:
-    ///   - headerTimeout: how long to wait for the server's response to begin.
-    ///   - idleTimeout: the longest silence tolerated once the reply is streaming.
+    ///   - headerTimeout: how long the model list waits for the server's
+    ///     response to begin.
+    ///   - idleTimeout: the longest silence tolerated in a chat, its start
+    ///     included: Ollama sends no headers until it has loaded the model.
     public init(
         address: ServerAddress, model: String, key: String?, session: URLSession = .shared,
         headerTimeout: TimeInterval = 10, idleTimeout: TimeInterval = 120
@@ -34,7 +36,7 @@ public final class ModelServerBackend: ModelBackend {
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
         AsyncThrowingStream { continuation in
-            let watchdog = Watchdog(timeout: headerTimeout)
+            let watchdog = Watchdog(timeout: idleTimeout)
             let work = Task {
                 do {
                     try await self.run(request, watchdog: watchdog, continuation: continuation)

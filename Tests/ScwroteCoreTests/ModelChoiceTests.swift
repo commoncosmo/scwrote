@@ -18,13 +18,18 @@ struct ModelChoiceTests {
     }
 
     private func resolve(
-        _ ai: AISettings, onDevice: OnDeviceAvailability = .available, isCloud: Bool = false,
+        _ ai: AISettings, onDevice: OnDeviceAvailability = .available,
+        models: Result<[ModelInfo], any Error>? = nil,
         key: @escaping (ServerAddress) -> String? = { _ in nil },
         makeServer: @escaping (ServerAddress, String, String?) -> any ModelBackend = { _, _, _ in StubBackend() }
     ) -> ModelChoice {
         ModelChoice.resolve(
-            ai, onDevice: onDevice, key: key, isCloud: isCloud, makeServer: makeServer,
+            ai, onDevice: onDevice, key: key, models: models, makeServer: makeServer,
             makeOnDevice: { StubBackend() })
+    }
+
+    private func failure(_ choice: ModelChoice) -> String? {
+        if case .failed(let message) = choice { message } else { nil }
     }
 
     private func label(_ choice: ModelChoice) -> String? {
@@ -45,8 +50,27 @@ struct ModelChoiceTests {
     }
 
     @Test func serverDestinationMarksCloud() {
-        let choice = resolve(settings(.server, model: "glm-5.3:cloud"), isCloud: true)
+        let models = [ModelInfo(id: "glm-5.3:cloud", isCloud: true), ModelInfo(id: "m", isCloud: false)]
+        let choice = resolve(settings(.server, model: "glm-5.3:cloud"), models: .success(models))
         #expect(label(choice) == "glm-5.3:cloud on jethro (cloud)")
+        #expect(label(resolve(settings(.server, model: "m"), models: .success(models))) == "m on jethro")
+    }
+
+    /// The model list read before a run (for the cloud mark) found no
+    /// server, or none that answered: the run stops there rather than send
+    /// the chat after it.
+    @Test func anUnreachableServerStopsTheRunBeforeTheChat() {
+        let unreachable: [any Error] = [ModelError.timedOut, ModelError.cantReach(hostAndPort: "jethro:11434")]
+        for error in unreachable {
+            let choice = resolve(settings(.server, url: "jethro:11434"), models: .failure(error))
+            #expect(failure(choice) == "Couldn't reach jethro:11434. Check the address in Settings, AI.")
+        }
+        // Other failures to list the models only leave the cloud mark off.
+        for error: any Error in [ModelError.keyRejected, ModelError.malformedReply, URLError(.badServerResponse)] {
+            #expect(label(resolve(settings(.server), models: .failure(error))) == "m on jethro")
+        }
+        // The on-device model doesn't care.
+        #expect(label(resolve(settings(.onDevice), models: .failure(ModelError.timedOut))) == "On-device")
     }
 
     @Test func serverNeedsAnAddressAndAModel() {
