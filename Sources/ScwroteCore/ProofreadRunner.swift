@@ -1,0 +1,78 @@
+import Foundation
+
+/// Proofreads parts one at a time, in order, and reports progress and placed
+/// suggestions as `ProofreadEvent`s for `ProofreadState`.
+public struct ProofreadRunner: Sendable {
+    private let backend: any ModelBackend
+    private let allowsThinking: Bool
+
+    public init(backend: any ModelBackend, allowsThinking: Bool) {
+        self.backend = backend
+        self.allowsThinking = allowsThinking
+    }
+
+    /// For each part: `.thinking` when its request goes out, `.partStarted`
+    /// when its reply text begins, `.placed` when the reply is read. Then
+    /// `.finished`. An error ends the stream with `.failed` and its message,
+    /// and no later part is sent. Suggestion ids increase across parts.
+    ///
+    /// Cancelling the consuming task stops the request in flight and ends the
+    /// stream without `.failed` or `.finished`.
+    public func run(parts: [ProofreadPart]) -> AsyncStream<ProofreadEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                await proofread(parts, into: continuation)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func proofread(_ parts: [ProofreadPart], into continuation: AsyncStream<ProofreadEvent>.Continuation) async {
+        var nextID = 1
+        for (index, part) in parts.enumerated() {
+            let number = index + 1
+            continuation.yield(.thinking(part: number, of: parts.count))
+            do {
+                var reply = ""
+                var finish = ModelFinishReason.stop
+                var started = false
+                for try await event in backend.stream(ProofreadRequest.make(for: part, allowsThinking: allowsThinking)) {
+                    switch event {
+                    case .text(let text):
+                        if !started {
+                            started = true
+                            continuation.yield(.partStarted(number, of: parts.count))
+                        }
+                        reply += text
+                    case .done(let reason):
+                        finish = reason
+                    case .thinking, .toolCall:
+                        break
+                    }
+                }
+                // A cancelled stream ends early without an error: what came is partial.
+                if Task.isCancelled { return }
+                let edits = try ProofreadRequest.parseEdits(reply, finish: finish)
+                let (kept, dropped) = SuggestionPlacement.place(edits, in: part, firstID: nextID)
+                nextID += kept.count
+                continuation.yield(.placed(kept, dropped: dropped))
+            } catch {
+                if Task.isCancelled || Self.isCancellation(error) { return }
+                continuation.yield(.failed(Self.message(for: error)))
+                return
+            }
+        }
+        continuation.yield(.finished)
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// The text to show for a failure: a `ModelError`'s own wording, else the
+    /// error's description.
+    private static func message(for error: any Error) -> String {
+        (error as? ModelError)?.message ?? error.localizedDescription
+    }
+}

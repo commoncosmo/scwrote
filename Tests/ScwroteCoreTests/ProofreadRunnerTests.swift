@@ -1,0 +1,189 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import ScwroteCore
+
+/// A backend scripted per request: the first request gets the first script,
+/// and so on. It records the requests and notices when a stream is stopped.
+private final class FakeBackend: ModelBackend {
+    enum Script: Sendable {
+        /// Yields the events, then finishes.
+        case events([ModelEvent])
+        /// Throws the error at once.
+        case fails(any Error)
+        /// Yields the events, then never finishes.
+        case hangs([ModelEvent])
+    }
+
+    private struct Record {
+        var requests: [ModelRequest] = []
+        var terminatedEarly = false
+    }
+
+    let partBudget = 100
+    private let scripts: [Script]
+    private let record = Mutex(Record())
+
+    init(_ scripts: [Script]) { self.scripts = scripts }
+
+    var requests: [ModelRequest] { record.withLock { $0.requests } }
+    var wasTerminatedEarly: Bool { record.withLock { $0.terminatedEarly } }
+
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelEvent, Error> {
+        let index = record.withLock { r in
+            r.requests.append(request)
+            return r.requests.count - 1
+        }
+        let script = index < scripts.count ? scripts[index] : .fails(ModelError.malformedReply)
+        return AsyncThrowingStream { continuation in
+            switch script {
+            case .events(let events):
+                for event in events { continuation.yield(event) }
+                continuation.finish()
+            case .fails(let error):
+                continuation.finish(throwing: error)
+            case .hangs(let events):
+                continuation.onTermination = { termination in
+                    if case .cancelled = termination { self.record.withLock { $0.terminatedEarly = true } }
+                }
+                for event in events { continuation.yield(event) }
+            }
+        }
+    }
+}
+
+struct ProofreadRunnerTests {
+    private func reply(_ edits: [(String, String)]) -> [ModelEvent] {
+        let items = edits.map { #"{"original":"\#($0.0)","replacement":"\#($0.1)","reason":"Spelling."}"# }
+        return [.text(#"{"edits":["# + items.joined(separator: ",")), .text("]}"), .done(.stop)]
+    }
+
+    private func collect(_ runner: ProofreadRunner, _ parts: [ProofreadPart]) async -> [ProofreadEvent] {
+        var events: [ProofreadEvent] = []
+        for await event in runner.run(parts: parts) { events.append(event) }
+        return events
+    }
+
+    @Test func runsPartsInOrderAndPlacesSuggestions() async {
+        let first = ProofreadPart(text: "I saw teh cat.", startOffset: 0, protectedOffsets: [])
+        let second = ProofreadPart(text: "It sat on teh mat.", startOffset: 16, protectedOffsets: [])
+        let backend = FakeBackend([
+            .events(reply([("teh", "the")])),
+            .events(reply([("teh mat", "the mat"), ("nowhere", "here")])),
+        ])
+        let events = await collect(ProofreadRunner(backend: backend, allowsThinking: false), [first, second])
+
+        #expect(events == [
+            .thinking(part: 1, of: 2),
+            .partStarted(1, of: 2),
+            .placed([Suggestion(id: 1, range: 6..<9, original: "teh", replacement: "the", reason: "Spelling.")],
+                    dropped: 0),
+            .thinking(part: 2, of: 2),
+            .partStarted(2, of: 2),
+            .placed([Suggestion(id: 2, range: 26..<33, original: "teh mat", replacement: "the mat",
+                                reason: "Spelling.")],
+                    dropped: 1),
+            .finished,
+        ])
+        #expect(backend.requests == [
+            ProofreadRequest.make(for: first, allowsThinking: false),
+            ProofreadRequest.make(for: second, allowsThinking: false),
+        ])
+    }
+
+    @Test func reportsThinkingBeforeText() async {
+        let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
+        let backend = FakeBackend([
+            .events([.thinking("Let me"), .thinking(" look."), .text(#"{"edits""#), .text(":[]}"), .done(.stop)]),
+        ])
+        let events = await collect(ProofreadRunner(backend: backend, allowsThinking: true), [part])
+
+        #expect(events == [.thinking(part: 1, of: 1), .partStarted(1, of: 1), .placed([], dropped: 0), .finished])
+        #expect(backend.requests.map(\.allowsThinking) == [true])
+    }
+
+    @Test func aReplyWithNoDoneCountsAsStopped() async {
+        let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
+        let backend = FakeBackend([.events([.text(#"{"edits":[]}"#)])])
+        let events = await collect(ProofreadRunner(backend: backend, allowsThinking: true), [part])
+
+        #expect(events.suffix(2) == [.placed([], dropped: 0), .finished])
+    }
+
+    @Test func stopsAtTheFirstFailure() async {
+        let parts = (0..<3).map { ProofreadPart(text: "Part \($0) has teh typo.", startOffset: $0 * 30, protectedOffsets: []) }
+        let backend = FakeBackend([
+            .events(reply([("teh", "the")])),
+            .fails(ModelError.cantReach(hostAndPort: "jethro:11434")),
+            .events(reply([("teh", "the")])),
+        ])
+        let events = await collect(ProofreadRunner(backend: backend, allowsThinking: true), parts)
+
+        #expect(events.last == .failed("Couldn't reach jethro:11434. Check the address in Settings, AI."))
+        #expect(!events.contains(.finished))
+        #expect(events.contains(.thinking(part: 2, of: 3)))
+        #expect(backend.requests.count == 2)
+    }
+
+    @Test func aReplyThatCantBeReadFails() async {
+        let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
+        let cutOff = FakeBackend([.events([.text(#"{"edits":["#), .done(.length)])])
+        #expect(await collect(ProofreadRunner(backend: cutOff, allowsThinking: true), [part]).last
+            == .failed(ModelError.cutOff.message))
+
+        let malformed = FakeBackend([.events([.text("Sure! Here are the edits."), .done(.stop)])])
+        #expect(await collect(ProofreadRunner(backend: malformed, allowsThinking: true), [part]).last
+            == .failed(ModelError.malformedReply.message))
+    }
+
+    @Test func anyOtherErrorShowsItsDescription() async {
+        struct Broken: LocalizedError { var errorDescription: String? { "The pipe broke." } }
+        let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
+        let backend = FakeBackend([.fails(Broken())])
+        #expect(await collect(ProofreadRunner(backend: backend, allowsThinking: true), [part]).last
+            == .failed("The pipe broke."))
+    }
+
+    @Test func aCancelledLoadEndsTheRunQuietly() async {
+        let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
+        for error in [CancellationError() as any Error, URLError(.cancelled)] {
+            let backend = FakeBackend([.fails(error)])
+            #expect(await collect(ProofreadRunner(backend: backend, allowsThinking: true), [part])
+                == [.thinking(part: 1, of: 1)])
+        }
+    }
+
+    @Test func runWithNoPartsFinishesWithoutCallingTheModel() async {
+        let backend = FakeBackend([])
+        #expect(await collect(ProofreadRunner(backend: backend, allowsThinking: true), []) == [.finished])
+        #expect(backend.requests.isEmpty)
+    }
+
+    @Test func cancellingStopsTheBackendStream() async throws {
+        let parts = (0..<2).map { ProofreadPart(text: "Part \($0).", startOffset: $0 * 10, protectedOffsets: []) }
+        let backend = FakeBackend([.hangs([.text(#"{"edits""#)]), .events(reply([]))])
+        let runner = ProofreadRunner(backend: backend, allowsThinking: true)
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+
+        let consumer = Task {
+            var events: [ProofreadEvent] = []
+            for await event in runner.run(parts: parts) {
+                events.append(event)
+                if case .partStarted = event { startedContinuation.yield() }
+            }
+            return events
+        }
+        for await _ in started { break }
+        consumer.cancel()
+        let events = await consumer.value
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !backend.wasTerminatedEarly, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(backend.wasTerminatedEarly)
+        #expect(events == [.thinking(part: 1, of: 2), .partStarted(1, of: 2)])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(backend.requests.count == 1)
+    }
+}
