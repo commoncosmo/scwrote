@@ -53,13 +53,47 @@ public struct OnDeviceBackend: ModelBackend {
                     if Task.isCancelled {
                         continuation.finish()
                     } else {
-                        continuation.finish(throwing: error)
+                        continuation.finish(throwing: Self.map(error))
                     }
                 }
             }
             continuation.onTermination = { _ in work.cancel() }
         }
     }
+
+    /// Words Apple's failures like the server backend's where scwrote has
+    /// better advice: a full context window is a cut-off reply, a reply that
+    /// doesn't parse is malformed, and missing model assets mean it is still
+    /// downloading. Anything else stays as Apple's error.
+    ///
+    /// macOS 26 throws `LanguageModelSession.GenerationError`; macOS 27 throws
+    /// `LanguageModelError`, `GeneratedContent.ParsingError` and
+    /// `SystemLanguageModel.Error` instead, so both are handled.
+    static func map(_ error: Error) -> Error {
+        if #available(macOS 27, *) {
+            switch error {
+            case let error as LanguageModelError:
+                if case .contextSizeExceeded = error { return ModelError.cutOff }
+                return error
+            case is GeneratedContent.ParsingError:
+                return ModelError.malformedReply
+            case let error as SystemLanguageModel.Error:
+                if case .assetsUnavailable = error { return downloading }
+                return error
+            default:
+                break
+            }
+        }
+        guard let error = error as? LanguageModelSession.GenerationError else { return error }
+        switch error {
+        case .exceededContextWindowSize: return ModelError.cutOff
+        case .decodingFailure: return ModelError.malformedReply
+        case .assetsUnavailable: return downloading
+        default: return error
+        }
+    }
+
+    private static var downloading: ModelError { .onDeviceUnavailable(reason: describe(.modelNotReady)) }
 
     private static func run(
         _ request: ModelRequest, continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation

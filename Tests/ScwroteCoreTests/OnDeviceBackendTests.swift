@@ -1,5 +1,6 @@
 #if canImport(FoundationModels)
 import Foundation
+import FoundationModels
 import Testing
 @testable import ScwroteCore
 
@@ -39,6 +40,44 @@ struct OnDeviceBackendTests {
         #expect(OnDeviceBackend.delta(from: "Hello", to: "Hello") == "")
         // A combining accent joins the previous character; only the accent is new.
         #expect(OnDeviceBackend.delta(from: "cafe", to: "cafe\u{301}") == "\u{301}")
+    }
+
+    private func mapped(_ error: Error) -> ModelError? { OnDeviceBackend.map(error) as? ModelError }
+
+    @Test func mapsMacOS26GenerationErrors() {
+        typealias GenerationError = LanguageModelSession.GenerationError
+        let context = GenerationError.Context(debugDescription: "test")
+        #expect(mapped(GenerationError.exceededContextWindowSize(context)) == .cutOff)
+        #expect(mapped(GenerationError.decodingFailure(context)) == .malformedReply)
+        #expect(mapped(GenerationError.assetsUnavailable(context))
+            == .onDeviceUnavailable(reason: "Apple's model is still downloading"))
+        let guardrail = OnDeviceBackend.map(GenerationError.guardrailViolation(context))
+        #expect(guardrail is GenerationError)
+        #expect(OnDeviceBackend.map(GenerationError.rateLimited(context)) is GenerationError)
+    }
+
+    @Test func mapsMacOS27Errors() throws {
+        guard #available(macOS 27, *) else { return }
+        let overflow = LanguageModelError.contextSizeExceeded(
+            .init(contextSize: 4096, tokenCount: 5000, debugDescription: "test"))
+        #expect(mapped(overflow) == .cutOff)
+        #expect(mapped(GeneratedContent.ParsingError(rawContent: "{", debugDescription: "test")) == .malformedReply)
+        #expect(mapped(SystemLanguageModel.Error.assetsUnavailable(.init(debugDescription: "test")))
+            == .onDeviceUnavailable(reason: "Apple's model is still downloading"))
+        #expect(OnDeviceBackend.map(LanguageModelSession.Error.concurrentRequests) is LanguageModelSession.Error)
+    }
+
+    @Test func leavesOtherErrorsAlone() {
+        #expect(mapped(ModelError.timedOut) == .timedOut)
+        #expect(OnDeviceBackend.map(CancellationError()) is CancellationError)
+    }
+
+    @Test(.enabled(if: OnDeviceBackend.availability() == .available))
+    func aFullContextWindowIsACutOffReply() async {
+        let request = ModelRequest(messages: [
+            ModelMessage(role: .user, content: String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 2000)),
+        ])
+        await #expect(throws: ModelError.cutOff) { try await collect(request) }
     }
 
     @Test(.enabled(if: OnDeviceBackend.availability() == .available))
