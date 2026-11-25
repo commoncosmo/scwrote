@@ -93,6 +93,7 @@ shown they move one pane at a time across all three (see Preview below):
 | Cmd+1 | show the browser and go to it / go to it / hide it |
 | Cmd+Shift+1 | pin / unpin |
 | Cmd+, | open Settings (from any pane, an overlay or Settings itself) |
+| Cmd+Shift+P | proofread the buffer or selection (see [AI](#ai)) |
 
 In the browser:
 
@@ -463,8 +464,9 @@ load in part keeps what did load; the error goes to the log.
 
 ## Settings
 
-Cmd+, (scwrote > Settings…) opens the Settings window. Changes apply at once;
-there's nothing to confirm.
+Cmd+, (scwrote > Settings…) opens the Settings window, with a General page and
+an AI page (see [AI](#ai)). Changes apply at once; there's nothing to confirm.
+The table is General's.
 
 | Setting | Default | Does |
 |---|---|---|
@@ -515,6 +517,88 @@ Settings window says what's wrong and its controls are off until the file
 parses again: scwrote never writes over a file it can't read. Cmd+Shift+. in
 quick open still hides or shows hidden files in that window.
 
+## AI
+
+Cmd+Shift+P (AI > Proofread) proofreads the buffer in nvim, or the visual
+selection if there is one. Suggestions stream into a panel that takes the
+preview pane's place; nothing is edited until you accept it.
+
+Two kinds of model can do it, chosen on Settings > AI:
+
+- **On-device (Apple)** uses Apple's on-device model: no setup, and the text
+  stays on your Mac. The page greys it out, with the reason, when macOS
+  doesn't offer it.
+- **Model server** uses any server with an OpenAI-style API (Ollama, llama.cpp,
+  vLLM, LM Studio). Give its address (`http://jethro:11434`; `host:port` works,
+  and `/v1` is added), then pick a model from the list it returns. Ollama's
+  cloud models are marked "(cloud)". The key is optional, for servers that
+  need one. It's kept in your login Keychain, as a generic password under
+  service `scwrote` with the server's normalized address as account, and never
+  in `settings.json`. After scwrote is rebuilt or updated, macOS may ask once
+  to allow access to it; Always Allow stops it asking until the next update.
+  The page warns when a key would go over plain `http` to a host outside your
+  own network (localhost, private and link-local addresses, `.local` names and
+  single-word names count as your own).
+
+With nothing chosen, scwrote uses the on-device model when it's available, and
+the server otherwise. If the choice isn't usable (no address, no model, the
+on-device model unavailable), the panel says what to set up and has an Open AI
+Settings button.
+
+In `settings.json`, as the AI page writes them:
+
+```json
+{
+  "ai" : {
+    "backend" : "server",
+    "model" : "granite4.2:8b",
+    "serverURL" : "http://jethro:11434",
+    "think" : true
+  }
+}
+```
+
+`ai.backend` is `"onDevice"` or `"server"`; absent, or any other value, means
+not chosen yet, as above. `ai.serverURL` and `ai.model` are strings, empty by
+default. `ai.think` is a boolean, `true` by default.
+
+"Let the model think first" (`ai.think`) is for servers running reasoning
+models. Off, scwrote asks the model to skip its thinking: much faster, but
+small models usually edit worse. On, the model thinks as it normally does,
+which is slower. The on-device model ignores it.
+
+### What it sends
+
+The buffer's text as it is in nvim, unsaved changes included, or just the
+selection, cut into parts at blank lines and sentence ends (about 3,000
+characters each for a server, 1,500 on-device), each part in its own request.
+In Markdown files (`.md`, `.markdown`) fenced and indented code blocks, front
+matter and HTML blocks aren't sent at all, and inline code and URLs are sent
+but never edited. The panel names where the text goes: `On-device`,
+`<model> on <host>`, or `<model> on <host> (cloud)`, which is an Ollama cloud
+model, so your text leaves your machine.
+
+### The panel
+
+With the panel focused:
+
+| Key | Does |
+|---|---|
+| j / k (or Down / Up) | next / previous suggestion; nvim's cursor goes to it |
+| Enter | accept it |
+| x | skip it |
+| A | accept all that are left |
+| Esc | cancel a run that's going; otherwise back to the editor |
+
+Clicking a suggestion selects it. Done closes the panel, drops the remaining
+suggestions and brings the preview back (or hides the pane, if it was hidden
+before). Cmd+2 hides the panel and brings it back, as it does the preview.
+
+Accepted edits are made in nvim's buffer, so `u` undoes them: one step per
+accept, and one for A. Nothing is saved; the buffer is modified as after any
+edit, and `:w` is yours. A suggestion whose text has changed since the model
+saw it is marked out of date and not applied.
+
 ## Debugging
 
 `SCWROTE_DEBUG=1 scwrote README.md` logs libghostty's lifecycle and actions to
@@ -531,8 +615,14 @@ Keys go to the browser; `<CR>` `<Esc>` `<Up>` `<Down>` `<Left>` `<Right>`
 `<D-S-1>`, `<D-2>`, `<D-[>`, `<D-]>`, `<D-S-f>`, `<D-S-o>`, `<D-,>` (Settings)
 and `<D-w>` (close), quick open's `<D-S-.>` and search's `<C-q>`, are posted
 as real key events, so they take the same path through the app as a
-keyboard's. While an overlay is open, plain characters,
-`<CR>`, `<Esc>`, `<Up>` and `<Down>` go to it. Text in braces goes to nvim
+keyboard's, and so is `<D-S-p>` (Proofread). While an overlay is open, or the
+proofreading panel has the keyboard, plain characters, `<CR>`, `<Esc>`, `<Up>`
+and `<Down>` go to it; `<P-cancel>`, `<P-settings>` and `<P-done>` click the
+panel's Cancel, Open AI Settings and Done buttons. While Settings is open,
+plain characters, `<Tab>`, `<CR>`, `<BS>`, `<Del>`, `<Home>`, `<End>` and
+`<K-…>` are typed into it instead, into whatever has focus. `<Sleep>` waits 5
+more seconds (for a model's reply) and `<Snap>` saves a picture right then, at
+the snapshot path with `-1`, `-2`, … before `.png`. Text in braces goes to nvim
 (`nvim_input`, in nvim's key notation), so `{ohello<Esc>}` opens a line, types
 "hello" and leaves insert mode.
 `SCWROTE_DEBUG_WIDTH=600` sets the window's content width in points first, to
@@ -547,6 +637,9 @@ SCWROTE_DEBUG_KEYS='<D-2>{ohello<Esc>}' SCWROTE_DEBUG_SNAPSHOT=/tmp/p.png \
 `SCWROTE_DEBUG_SETTINGS=1` opens the Settings window first, as Cmd+, would,
 so keys and the picture find it open (the picture of it is saved beside the
 window's, as `shot-settings.png` for `shot.png`).
+`SCWROTE_DEBUG_SETTINGS=ai` opens it at the AI page, and
+`SCWROTE_DEBUG_NO_ON_DEVICE="no model here"` makes that page (and Proofread)
+treat Apple's on-device model as unavailable, for that reason.
 `SCWROTE_SESSIONS_DIR=/tmp/sessions` keeps sessions there instead of in
 `~/Library/Application Support/scwrote/sessions`, and
 `SCWROTE_SETTINGS=/tmp/settings.json` reads and writes settings there instead
