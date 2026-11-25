@@ -65,7 +65,8 @@ struct SuggestionPlacementTests {
             in: part("The quick brown fox \"jumps\"."), firstID: 3)
         #expect(result.kept.map(\.original) == ["quick brown", "fox"])
         #expect(result.kept.map(\.id) == [3, 4])
-        #expect(result.dropped == 4)
+        // Only the overlap couldn't be placed: no-ops go without a word.
+        #expect(result.dropped == 1)
     }
 
     @Test func dropsEditsTouchingInlineCodeOrURLs() {

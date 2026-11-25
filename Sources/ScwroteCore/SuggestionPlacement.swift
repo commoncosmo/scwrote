@@ -40,10 +40,11 @@ public enum SuggestionPlacement {
     /// searched for, and copies of its quote are counted.
     public static let searchWindow = 2000
 
-    /// Places each edit in the part, which was cut from `source`. An edit is
-    /// dropped when its quote is blank, it changes nothing (after the same
-    /// folding), its quote doesn't occur exactly once in the part, or its
-    /// span overlaps a protected range or an edit kept before it. Kept
+    /// Places each edit in the part, which was cut from `source`. An edit
+    /// that changes nothing (after the same folding) is left out. One is
+    /// dropped, and counted in `dropped`, when its quote is blank or doesn't
+    /// occur exactly once in the part, or its span overlaps a protected
+    /// range or an edit kept before it. Kept
     /// suggestions come in document order with ids from `firstID`; ranges are
     /// in the source's UTF-16 offsets. A kept suggestion is `searchable` when
     /// its quote occurs only once within `window` of it in `source`.
@@ -54,14 +55,19 @@ public enum SuggestionPlacement {
         let utf16 = Array(part.text.utf16)
         var placed: [(range: Range<Int>, needle: [Character], original: String, replacement: String, reason: String)] = []
 
+        var dropped = 0
         for edit in edits {
             let needle = Folded.needle(edit.original)
-            guard !needle.isEmpty, needle != Folded.needle(edit.replacement) else { continue }
+            // An edit that changes nothing goes without a word.
+            guard needle.isEmpty || needle != Folded.needle(edit.replacement) else { continue }
             let matches = haystack.matches(of: needle)
-            guard matches.count == 1, let range = matches.first else { continue }
-            guard !part.protectedOffsets.contains(where: { $0.overlaps(range) }),
+            guard matches.count == 1, let range = matches.first,
+                  !part.protectedOffsets.contains(where: { $0.overlaps(range) }),
                   !placed.contains(where: { $0.range.overlaps(range) })
-            else { continue }
+            else {
+                dropped += 1
+                continue
+            }
             let original = String(decoding: utf16[range], as: UTF16.self)
             let replacement = restoringLineBreaks(
                 in: trimmed(edit.replacement, like: edit.original), from: original)
@@ -75,7 +81,7 @@ public enum SuggestionPlacement {
                 original: p.original, replacement: p.replacement, reason: p.reason,
                 searchable: matches(of: p.needle, in: source, near: range.lowerBound, window: window).count == 1)
         }
-        return (kept, edits.count - kept.count)
+        return (kept, dropped)
     }
 
     /// Finds the suggestion's text again in `text` (the source as it is now).
