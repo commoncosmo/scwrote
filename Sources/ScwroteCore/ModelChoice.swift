@@ -20,7 +20,7 @@ public enum ModelChoice {
     public static func statusLine(models: Result<[ModelInfo], ModelError>, address: ServerAddress) -> String {
         switch models {
         case .success(let models):
-            "Connected, \(models.count) models"
+            "Connected, \(models.count) model\(models.count == 1 ? "" : "s")"
         case .failure(.cantReach(let hostAndPort)):
             "Couldn't reach \(hostAndPort)"
         case .failure(let error):

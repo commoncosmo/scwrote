@@ -7,7 +7,12 @@ import ScwroteCore
 ///       plain characters go to the browser; <CR>, <Esc>, <Up>, <Down>,
 ///       <Left>, <Right>, <C-d>, <C-u> are browser keys. While an overlay
 ///       (search, quick open) is open, plain characters, <CR>, <Esc>, <Up>
-///       and <Down> go to it instead. The window's own keys, <D-1> (Cmd+1),
+///       and <Down> go to it instead. While the Settings window is open,
+///       plain characters, <Tab>, <CR> and the keys below without
+///       modifiers (<BS>, <Del>, <Home>, <End>, <K-…>) are typed into it instead,
+///       into whatever has its focus. With nothing focused there (the window
+///       never became key), focus first moves to its first control, and a
+///       <Tab> does only that. The window's own keys, <D-1> (Cmd+1),
 ///       <D-S-1>, <D-2>, <D-[>, <D-]>, <D-S-f> (search), <D-S-o> (quick
 ///       open) and <D-,> (Settings), are posted as real key events to
 ///       whichever window has the keyboard, so they take the path a
@@ -29,7 +34,10 @@ import ScwroteCore
 ///   SCWROTE_DEBUG_FULLSCREEN=1         before the keys, put the window in
 ///       full screen.
 ///   SCWROTE_DEBUG_SETTINGS=1           before the keys, open the Settings
-///       window (as Cmd+, would), so keys and a snapshot find it open.
+///       window (as Cmd+, would), so keys and a snapshot find it open;
+///       SCWROTE_DEBUG_SETTINGS=ai opens it at the AI page.
+///   SCWROTE_DEBUG_NO_ON_DEVICE="reason" Settings' AI page treats Apple's
+///       on-device model as unavailable, for that reason.
 extension EditorWindowController {
     func runDebugHooks() {
         let environment = ProcessInfo.processInfo.environment
@@ -37,8 +45,8 @@ extension EditorWindowController {
         let snapshot = environment["SCWROTE_DEBUG_SNAPSHOT"]
         let width = environment["SCWROTE_DEBUG_WIDTH"].flatMap(Double.init)
         let fullScreen = environment["SCWROTE_DEBUG_FULLSCREEN"] != nil
-        let settings = environment["SCWROTE_DEBUG_SETTINGS"] != nil
-        guard !keys.isEmpty || snapshot != nil || width != nil || fullScreen || settings else { return }
+        let settings = environment["SCWROTE_DEBUG_SETTINGS"]
+        guard !keys.isEmpty || snapshot != nil || width != nil || fullScreen || settings != nil else { return }
 
         Task {
             if let width, let window {
@@ -46,7 +54,11 @@ extension EditorWindowController {
             }
             if fullScreen { window?.toggleFullScreen(nil) }
             try? await Task.sleep(for: .seconds(1)) // let nvim start
-            if settings { NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil) }
+            if settings == "ai" {
+                (NSApp.delegate as? AppDelegate)?.showSettings(page: .ai)
+            } else if settings != nil {
+                NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: nil, from: nil)
+            }
             var held: (keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags)?
             for key in keys {
                 if case .repeatLast = key {
@@ -57,11 +69,15 @@ extension EditorWindowController {
                 }
                 switch key {
                 case let .browser(browserKey):
-                    if let overlay = layoutView.overlay as? OverlayKeyTarget {
+                    if let typed = Self.settingsKey(for: browserKey), let settings = Self.openSettingsWindow {
+                        Self.typeKey(typed.keyCode, typed.characters, into: settings)
+                    } else if let overlay = layoutView.overlay as? OverlayKeyTarget {
                         overlay.press(Self.searchKey(for: browserKey))
                     } else {
                         browserView.press(browserKey)
                     }
+                case let .keyboard(keyCode, characters, modifiers) where modifiers.isEmpty && Self.openSettingsWindow != nil:
+                    Self.typeKey(keyCode, characters, into: Self.openSettingsWindow!)
                 case let .keyboard(keyCode, characters, modifiers):
                     post(.keyDown, keyCode, characters, modifiers)
                     held = (keyCode, characters, modifiers)
@@ -115,6 +131,40 @@ extension EditorWindowController {
         }
     }
 
+    /// A plain character, <Tab> or <CR> as a key event, for the Settings window's fields.
+    private static func settingsKey(for key: BrowserKey) -> (keyCode: UInt16, characters: String)? {
+        switch key {
+        case .character("\t"): (48, "\t")
+        case let .character(character): (0, String(character))
+        case .enter: (36, "\r")
+        default: nil
+        }
+    }
+
+    private static var openSettingsWindow: NSWindow? {
+        NSApp.windows.first { $0.windowController is SettingsWindowController && $0.isVisible }
+    }
+
+    /// Presses and releases a key in `window` directly, so it reaches the
+    /// focused field even when the app couldn't come to the front. With
+    /// nothing focused (the window never became key), focus first moves to
+    /// the first control; that is all a <Tab> does then.
+    private static func typeKey(_ keyCode: UInt16, _ characters: String, into window: NSWindow) {
+        if window.firstResponder === window {
+            window.selectNextKeyView(nil)
+            if characters == "\t" { return }
+        }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: keyCode
+            ) else { continue }
+            window.sendEvent(event)
+        }
+    }
+
     /// A browser key as the search overlay would get it from the keyboard.
     private static func searchKey(for key: BrowserKey) -> SearchKey {
         switch key {
@@ -149,6 +199,7 @@ extension EditorWindowController {
             "<C-w>": .keyboard(13, "w", [.control]), "<C-q>": .keyboard(12, "q", [.control]), "<C-h>": .keyboard(4, "h", [.control]),
             "<Del>": .keyboard(117, "\u{F728}", []), "<Home>": .keyboard(115, "\u{F729}", []),
             "<End>": .keyboard(119, "\u{F72B}", []), "<D-v>": .keyboard(9, "v", [.command]),
+            "<Tab>": .browser(.character("\t")),
             "<K-a>": .keyboard(0, "a", []), "<K-d>": .keyboard(2, "d", []), "<K-j>": .keyboard(38, "j", []),
             "<R>": .repeatLast,
         ]
@@ -225,5 +276,14 @@ extension EditorWindowController {
         try? png.write(to: URL(fileURLWithPath: settingsPath))
         let keyWindow = NSApp.keyWindow.map { $0 === settings ? "Settings" : "editor" } ?? "none"
         FileHandle.standardError.write(Data("scwrote: Settings snapshot saved to \(settingsPath) (key window: \(keyWindow))\n".utf8))
+    }
+}
+
+/// Debug stand-ins read by views outside the editor window.
+enum DebugOverrides {
+    /// SCWROTE_DEBUG_NO_ON_DEVICE: the reason to give for Apple's on-device
+    /// model being unavailable, whatever the Mac says.
+    static var onDeviceUnavailable: String? {
+        ProcessInfo.processInfo.environment["SCWROTE_DEBUG_NO_ON_DEVICE"]
     }
 }

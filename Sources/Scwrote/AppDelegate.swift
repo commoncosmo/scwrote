@@ -132,11 +132,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Settings… in the scwrote menu, and Cmd+, from the editor window: shows
-    /// the Settings window, or brings it to the front.
+    /// the Settings window at the page it last showed, or brings it to the front.
     @objc func showSettings(_: Any?) {
+        settingsWindowController().show()
+    }
+
+    /// Shows the Settings window at `page`, as a window's "Open AI Settings" does.
+    func showSettings(page: SettingsPage) {
+        settingsWindowController().show(page: page)
+    }
+
+    private func settingsWindowController() -> SettingsWindowController {
         let settings = settingsWindow ?? SettingsWindowController(store: settingsStore)
         settingsWindow = settings
-        settings.show()
+        return settings
     }
 
     /// We're in front: the launcher can exit and give the shell its prompt back.

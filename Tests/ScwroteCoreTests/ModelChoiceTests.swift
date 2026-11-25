@@ -87,5 +87,12 @@ struct ModelChoiceTests {
         #expect(
             ModelChoice.statusLine(models: .failure(.keyRejected), address: address) == ModelError.keyRejected.message)
     }
+
+    @Test func statusLineCountsOneModelInTheSingular() throws {
+        let address = try #require(ServerAddress("jethro"))
+        let one = [ModelInfo(id: "m", isCloud: false)]
+        #expect(ModelChoice.statusLine(models: .success(one), address: address) == "Connected, 1 model")
+        #expect(ModelChoice.statusLine(models: .success([]), address: address) == "Connected, 0 models")
+    }
 }
 #endif
