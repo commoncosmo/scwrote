@@ -547,7 +547,10 @@ chooses the server. If the choice isn't usable (no address, no model, the
 on-device model unavailable), the panel says what to set up and has an Open AI
 Settings button. A server that can't be reached stops the run before any text
 is sent. One that's slow to start its reply (Ollama loading a large model) is
-given up to two minutes, as is any pause in a reply.
+given up to two minutes, as is any pause in a reply. A reply is capped at
+about a token per character of its part, plus room to think, so a model that
+starts repeating itself is stopped in seconds rather than running until the
+server's context fills; that part is asked for once more before the run stops.
 
 In `settings.json`, as the AI page writes them:
 

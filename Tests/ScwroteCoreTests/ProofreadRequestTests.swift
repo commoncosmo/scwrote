@@ -27,6 +27,16 @@ struct ProofreadRequestTests {
         #expect(properties.values.allSatisfy { $0["type"] == "string" })
     }
 
+    /// A reply may restate the whole part a few times over, plus room to
+    /// think; past that the model is repeating itself.
+    @Test func requestCapsTheReplyByThePartsLength() {
+        let part = ProofreadPart(text: String(repeating: "a", count: 3000), startOffset: 0, protectedOffsets: [])
+        #expect(ProofreadRequest.make(for: part, allowsThinking: false).maxTokens == 4024)
+        #expect(ProofreadRequest.make(for: part, allowsThinking: true).maxTokens == 8120)
+        let short = ProofreadPart(text: "Teh cat.", startOffset: 0, protectedOffsets: [])
+        #expect(ProofreadRequest.make(for: short, allowsThinking: false).maxTokens == 1032)
+    }
+
     @Test func parsesEdits() throws {
         let reply = """
             {"edits": [
@@ -44,11 +54,11 @@ struct ProofreadRequestTests {
         #expect(try ProofreadRequest.parseEdits("{\"edits\": []}", finish: .stop) == [])
     }
 
-    @Test func lengthFinishIsCutOff() {
-        #expect(throws: ModelError.cutOff) {
+    @Test func lengthFinishRanTooLong() {
+        #expect(throws: ModelError.ranTooLong) {
             try ProofreadRequest.parseEdits("{\"edits\": []}", finish: .length)
         }
-        #expect(throws: ModelError.cutOff) {
+        #expect(throws: ModelError.ranTooLong) {
             try ProofreadRequest.parseEdits("{\"edits\": [{\"orig", finish: .length)
         }
     }

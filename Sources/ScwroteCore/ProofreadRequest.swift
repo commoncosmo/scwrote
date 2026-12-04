@@ -41,16 +41,27 @@ public enum ProofreadRequest {
                 ModelMessage(role: .user, content: part.text),
             ],
             responseFormat: ModelResponseFormat(name: "proofreading_edits", schemaJSON: schemaJSON),
-            allowsThinking: allowsThinking
+            allowsThinking: allowsThinking,
+            maxTokens: maxTokens(for: part, allowsThinking: allowsThinking)
         )
     }
 
+    /// The reply's token limit. Without one, a model that starts repeating
+    /// itself runs until the server's context fills, minutes on a large one.
+    /// A token is about four characters, so a token per character of the part
+    /// lets the reply restate it about four times; thinking gets a fixed
+    /// allowance on top. Replies seen in practice use under a third of this.
+    static func maxTokens(for part: ProofreadPart, allowsThinking: Bool) -> Int {
+        let reply = 1024 + part.text.count
+        return allowsThinking ? reply + 4096 : reply
+    }
+
     /// Reads the edits from a finished reply. A reply that hit the length limit
-    /// throws `.cutOff`, even if what arrived parses; anything not in the
+    /// throws `.ranTooLong`, even if what arrived parses; anything not in the
     /// expected shape throws `.malformedReply`. Extra keys are ignored, and a
     /// reply wrapped in a code fence is unwrapped.
     public static func parseEdits(_ reply: String, finish: ModelFinishReason) throws -> [ProposedEdit] {
-        if finish == .length { throw ModelError.cutOff }
+        if finish == .length { throw ModelError.ranTooLong }
         guard let object = try? JSONSerialization.jsonObject(with: Data(unfenced(reply).utf8)),
               let root = object as? [String: Any],
               let edits = root["edits"] as? [Any]

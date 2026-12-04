@@ -151,13 +151,48 @@ struct ProofreadRunnerTests {
 
     @Test func aReplyThatCantBeReadFails() async {
         let part = ProofreadPart(text: "Fine text.", startOffset: 0, protectedOffsets: [])
-        let cutOff = FakeBackend([.events([.text(#"{"edits":["#), .done(.length)])])
+        let cutOff = FakeBackend([.fails(ModelError.cutOff)])
         #expect(await collect(ProofreadRunner(backend: cutOff, allowsThinking: true), [part]).last
             == .failed(ModelError.cutOff.message))
 
         let malformed = FakeBackend([.events([.text("Sure! Here are the edits."), .done(.stop)])])
         #expect(await collect(ProofreadRunner(backend: malformed, allowsThinking: true), [part]).last
             == .failed(ModelError.malformedReply.message))
+    }
+
+    /// A model at a high temperature sometimes repeats itself until its reply
+    /// is stopped; asked again, it usually finishes.
+    @Test func aPartThatRunsTooLongIsAskedOnceMore() async {
+        let parts = [
+            ProofreadPart(text: "I saw teh cat.", startOffset: 0, protectedOffsets: []),
+            ProofreadPart(text: "It sat on teh mat.", startOffset: 16, protectedOffsets: []),
+        ]
+        let runaway: [ModelEvent] = [.text(#"{"edits":[{"original":"teh","#), .done(.length)]
+        let backend = FakeBackend([
+            .events(runaway),
+            .events(reply([("I saw teh", "I saw the")])),
+            .events(reply([("on teh", "on the")])),
+        ])
+        let events = await collect(
+            ProofreadRunner(backend: backend, allowsThinking: true), parts, source: "I saw teh cat.\n\nIt sat on teh mat.")
+
+        #expect(events.last == .finished)
+        #expect(backend.requests.count == 3)
+        #expect(backend.requests[0] == backend.requests[1])
+        let placed = events.compactMap { event -> Int? in
+            if case .placed(let kept, _) = event { kept.count } else { nil }
+        }
+        #expect(placed == [1, 1])
+    }
+
+    @Test func aPartThatRunsTooLongTwiceFails() async {
+        let parts = (0..<2).map { ProofreadPart(text: "Part \($0) has teh typo.", startOffset: $0 * 30, protectedOffsets: []) }
+        let runaway: [ModelEvent] = [.text(#"{"edits":["#), .done(.length)]
+        let backend = FakeBackend([.events(runaway), .events(runaway), .events(reply([("teh", "the")]))])
+        let events = await collect(ProofreadRunner(backend: backend, allowsThinking: true), parts)
+
+        #expect(events.last == .failed(ModelError.ranTooLong.message))
+        #expect(backend.requests.count == 2)
     }
 
     @Test func anyOtherErrorShowsItsDescription() async {

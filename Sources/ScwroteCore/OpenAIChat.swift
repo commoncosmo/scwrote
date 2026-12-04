@@ -37,6 +37,7 @@ public enum OpenAIChat {
         }
         if let temperature = request.temperature { body["temperature"] = temperature }
         if !request.allowsThinking { body["reasoning_effort"] = "none" }
+        if let maxTokens = request.maxTokens { body["max_tokens"] = maxTokens }
         return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
     }
 

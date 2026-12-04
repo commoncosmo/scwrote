@@ -48,19 +48,25 @@ public struct ModelRequest: Equatable, Sendable {
     public var temperature: Double?
     /// False asks a reasoning model to skip its thinking, where it can.
     public var allowsThinking: Bool
+    /// The most tokens the reply may use, thinking included, or nil for the
+    /// server's own limit. Only the model server backend sends it; Apple's
+    /// model is held to its small context anyway.
+    public var maxTokens: Int?
 
     public init(
         messages: [ModelMessage],
         responseFormat: ModelResponseFormat? = nil,
         tools: [ModelTool] = [],
         temperature: Double? = nil,
-        allowsThinking: Bool = true
+        allowsThinking: Bool = true,
+        maxTokens: Int? = nil
     ) {
         self.messages = messages
         self.responseFormat = responseFormat
         self.tools = tools
         self.temperature = temperature
         self.allowsThinking = allowsThinking
+        self.maxTokens = maxTokens
     }
 }
 
@@ -86,7 +92,10 @@ public enum ModelError: Error, Equatable, Sendable {
     case serverError(message: String)
     case modelNotFound(model: String, host: String)
     case keyRejected
+    /// The part didn't fit the model's context.
     case cutOff
+    /// The reply hit its token limit: almost always a model repeating itself.
+    case ranTooLong
     case malformedReply
     case onDeviceUnavailable(reason: String)
     case timedOut
@@ -107,7 +116,10 @@ public enum ModelError: Error, Equatable, Sendable {
         case .keyRejected:
             "The server rejected the key. Check it in Settings, AI."
         case .cutOff:
-            "The model's reply was cut off or malformed. Its context may be too small for this part."
+            "The model's context is too small for this part."
+        case .ranTooLong:
+            "The model's reply ran too long and was stopped, probably because it kept repeating itself. "
+                + "Try again, or choose another model in Settings, AI."
         case .malformedReply:
             "The model's reply wasn't in the expected form."
         case .onDeviceUnavailable(let reason):

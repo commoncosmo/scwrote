@@ -13,7 +13,7 @@ public struct ProofreadRunner: Sendable {
 
     /// For each part: `.thinking` when its request goes out, `.partStarted`
     /// when its reply text begins, `.placed` when the reply is read. Then
-    /// `.finished`. `source` is the whole text the parts were cut from, for
+    /// `.finished`. A reply that runs too long is asked for once more. `source` is the whole text the parts were cut from, for
     /// `SuggestionPlacement`. An error ends the stream with `.failed` and its message,
     /// and no later part is sent. Suggestion ids increase across parts.
     ///
@@ -39,26 +39,15 @@ public struct ProofreadRunner: Sendable {
             let number = index + 1
             continuation.yield(.thinking(part: number, of: parts.count))
             do {
-                var reply = ""
-                var finish = ModelFinishReason.stop
-                var started = false
-                for try await event in backend.stream(ProofreadRequest.make(for: part, allowsThinking: allowsThinking)) {
-                    switch event {
-                    case .text(let text):
-                        if !started {
-                            started = true
-                            continuation.yield(.partStarted(number, of: parts.count))
-                        }
-                        reply += text
-                    case .done(let reason):
-                        finish = reason
-                    case .thinking, .toolCall:
-                        break
-                    }
+                let edits: [ProposedEdit]
+                do {
+                    edits = try await ask(part, number: number, of: parts.count, into: continuation)
+                } catch ModelError.ranTooLong {
+                    // A runaway reply is usually a fluke; ask once more.
+                    if Task.isCancelled { return }
+                    edits = try await ask(part, number: number, of: parts.count, into: continuation)
                 }
-                // A cancelled stream ends early without an error: what came is partial.
                 if Task.isCancelled { return }
-                let edits = try ProofreadRequest.parseEdits(reply, finish: finish)
                 let (kept, dropped) = SuggestionPlacement.place(edits, in: part, source: source, firstID: nextID)
                 nextID += kept.count
                 continuation.yield(.placed(kept, dropped: dropped))
@@ -69,6 +58,34 @@ public struct ProofreadRunner: Sendable {
             }
         }
         continuation.yield(.finished)
+    }
+
+    /// Sends one part and reads the edits from its reply. `.partStarted` comes
+    /// with the first reply text. A cancelled stream ends early without an
+    /// error, so what came is partial: the caller checks for cancellation
+    /// before using the edits.
+    private func ask(
+        _ part: ProofreadPart, number: Int, of count: Int, into continuation: AsyncStream<ProofreadEvent>.Continuation
+    ) async throws -> [ProposedEdit] {
+        var reply = ""
+        var finish = ModelFinishReason.stop
+        var started = false
+        for try await event in backend.stream(ProofreadRequest.make(for: part, allowsThinking: allowsThinking)) {
+            switch event {
+            case .text(let text):
+                if !started {
+                    started = true
+                    continuation.yield(.partStarted(number, of: count))
+                }
+                reply += text
+            case .done(let reason):
+                finish = reason
+            case .thinking, .toolCall:
+                break
+            }
+        }
+        if Task.isCancelled { return [] }
+        return try ProofreadRequest.parseEdits(reply, finish: finish)
     }
 
     /// The text to show for a failure: a `ModelError`'s own wording, a plain

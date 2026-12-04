@@ -7,8 +7,10 @@ struct ModelInterfaceTests {
             == "Couldn't reach jethro:11434. Check the address in Settings, AI.")
         #expect(ModelError.modelNotFound(model: "granite4.2:8b", host: "jethro").message
             == "The model granite4.2:8b isn't on jethro.")
-        #expect(ModelError.cutOff.message
-            == "The model's reply was cut off or malformed. Its context may be too small for this part.")
+        #expect(ModelError.cutOff.message == "The model's context is too small for this part.")
+        #expect(ModelError.ranTooLong.message
+            == "The model's reply ran too long and was stopped, probably because it kept repeating itself. "
+            + "Try again, or choose another model in Settings, AI.")
         #expect(ModelError.malformedReply.message == "The model's reply wasn't in the expected form.")
         #expect(ModelError.http(status: 500, message: "boom").message == "The server answered 500: boom")
         #expect(ModelError.http(status: 502, message: nil).message

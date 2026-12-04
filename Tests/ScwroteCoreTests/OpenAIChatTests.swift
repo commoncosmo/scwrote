@@ -39,6 +39,14 @@ struct OpenAIChatTests {
         let schema = try #require(inner["schema"] as? [String: Any])
         #expect(schema["type"] as? String == "object")
         #expect(body["reasoning_effort"] == nil)
+        #expect(body["max_tokens"] == nil)
+    }
+
+    @Test func bodyCarriesTheReplyCap() throws {
+        var capped = request()
+        capped.maxTokens = 4024
+        let body = try object(OpenAIChat.requestBody(model: "m", request: capped))
+        #expect(body["max_tokens"] as? Int == 4024)
     }
 
     @Test func bodyAddsReasoningEffortNoneWhenThinkingIsOff() throws {
