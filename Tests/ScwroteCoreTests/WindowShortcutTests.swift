@@ -90,6 +90,16 @@ struct WindowShortcutTests {
         #expect(shortcut(comma, "w", [.command]) == nil)
     }
 
+    /// Cmd+Shift+P follows the typed P, as Cmd+Shift+F does.
+    @Test func commandShiftPIsProofread() {
+        #expect(shortcut(35, "P", [.command, .shift]) == .proofread)
+        #expect(shortcut(35, "p", [.command, .shift]) == .proofread)
+        #expect(shortcut(35, "p", [.command]) == nil)
+        #expect(shortcut(35, "P", [.command, .shift, .option]) == nil)
+        // Dvorak: the key that types "p" is key code 15 (US "r")
+        #expect(shortcut(15, "P", [.command, .shift]) == .proofread)
+    }
+
     @Test func cmdShiftPeriodTogglesHiddenFiles() {
         #expect(OverlayShortcut.isHiddenFilesToggle(keyCode: 47, modifiers: [.command, .shift]))
         #expect(!OverlayShortcut.isHiddenFilesToggle(keyCode: 47, modifiers: [.command]))

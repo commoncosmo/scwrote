@@ -123,6 +123,20 @@ public struct PaneLayout: Equatable, Sendable {
         }
     }
 
+    /// Proofread: show the preview pane (which then holds the panel) and go
+    /// to it. Unlike Cmd+2 it never hides it.
+    public mutating func focusPreview() {
+        isPreviewShown = true
+        focus = .preview
+    }
+
+    /// Done in a proofread that opened the preview pane: hide it again. The
+    /// keyboard, if it was there, goes where Cmd+2's hiding sends it.
+    public mutating func hidePreview() {
+        isPreviewShown = false
+        if focus == .preview { focus = editorHasFile ? .editor : .browser }
+    }
+
     /// Cmd+[: one pane to the left. From the editor that's the browser, shown
     /// if hidden.
     public mutating func moveLeft() {

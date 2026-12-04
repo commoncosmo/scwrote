@@ -76,6 +76,14 @@ public final class SettingsStore {
         return apply(changed) { try file.write(colors) }
     }
 
+    /// Like `set(_:_:)`, for the AI settings.
+    @discardableResult
+    public func set(_ ai: AISettings) -> Bool {
+        var changed = settings
+        changed.ai = ai
+        return apply(changed) { try file.write(ai) }
+    }
+
     private func apply(_ new: Settings, writing write: () throws -> Void) -> Bool {
         apply(new)
         do {

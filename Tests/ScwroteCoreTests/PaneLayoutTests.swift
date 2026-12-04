@@ -274,6 +274,39 @@ struct PaneLayoutPreviewTests {
         #expect(layout.focus == .browser && layout.isPreviewShown)
     }
 
+    /// Proofread: the right pane shows and takes the keyboard, as Cmd+2
+    /// would, but a second Proofread never hides it.
+    @Test func focusPreviewShowsAndGoesToItWithoutHiding() {
+        var layout = PaneLayout(startsInBrowser: false)
+        layout.focusPreview()
+        #expect(layout.isPreviewShown && layout.focus == .preview)
+        layout.focusPreview()
+        #expect(layout.isPreviewShown && layout.focus == .preview)
+        layout.leavePreview()
+        layout.focusPreview()
+        #expect(layout.isPreviewShown && layout.focus == .preview)
+    }
+
+    /// Done in a proofread that opened the right pane: it hides again, and
+    /// the keyboard goes where Cmd+2's hiding sends it.
+    @Test func hidePreviewHidesItAndHandsBackTheKeyboard() {
+        var layout = PaneLayout(startsInBrowser: false)
+        layout.focusPreview()
+        layout.hidePreview()
+        #expect(!layout.isPreviewShown && layout.focus == .editor)
+
+        var browsing = PaneLayout(startsInBrowser: false)
+        browsing.togglePreview()
+        browsing.toggleBrowser()              // in the browser, preview shown
+        browsing.hidePreview()
+        #expect(!browsing.isPreviewShown && browsing.focus == .browser)
+
+        var noFile = PaneLayout(startsInBrowser: true)
+        noFile.focusPreview()
+        noFile.hidePreview()
+        #expect(!noFile.isPreviewShown && noFile.focus == .browser)
+    }
+
     @Test func openingAFileKeepsThePreviewShown() {
         var layout = PaneLayout(startsInBrowser: true)
         layout.togglePreview()

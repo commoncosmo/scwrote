@@ -60,6 +60,18 @@ final class SettingsStoreTests {
         #expect(loaded.appearanceMode == .light)
     }
 
+    @Test func settingAIWritesAndNotifies() {
+        let store = SettingsStore(file: SettingsFile(path: path))
+        var calls = 0
+        store.onChange { _ in calls += 1 }
+        let ai = AISettings(backend: .server, serverURL: "http://h:1", model: "m", allowsThinking: false)
+        #expect(store.set(ai))
+        #expect(store.settings.ai == ai)
+        #expect(calls == 1)
+        guard case .loaded(let loaded) = SettingsFile(path: path).load() else { Issue.record("expected loaded"); return }
+        #expect(loaded.ai == ai)
+    }
+
     @Test func settingAColorsChoiceAppliesAtOnceAndWrites() {
         let store = SettingsStore(file: SettingsFile(path: path))
         var calls = 0

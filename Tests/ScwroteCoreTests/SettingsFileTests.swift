@@ -261,6 +261,97 @@ private final class Temp {
         #expect(throws: SettingsFileUnreadable.self) { try t.file.write(AppearanceMode.dark) }
         #expect(try t.bytes() == Data("{ // c".utf8))
     }
+
+    @Test func aiDefaultsWhenMissing() {
+        let t = try! Temp()
+        guard case .missing = t.file.load() else { Issue.record("expected missing"); return }
+        try? t.put("{}")
+        guard case .loaded(let s) = t.file.load() else { Issue.record("expected loaded"); return }
+        #expect(s.ai == AISettings.defaults)
+        #expect(s.ai.backend == nil && s.ai.allowsThinking)
+    }
+
+    @Test func readsAISettings() throws {
+        let t = try Temp()
+        try t.put(#"{"ai":{"backend":"server","serverURL":"http://jethro:11434","model":"m","think":false}}"#)
+        guard case .loaded(let s) = t.file.load() else { Issue.record("expected loaded"); return }
+        #expect(s.ai == AISettings(backend: .server, serverURL: "http://jethro:11434", model: "m", allowsThinking: false))
+    }
+
+    @Test func badAIValuesFallBack() throws {
+        let t = try Temp()
+        try t.put(#"{"ai":{"backend":"cloud","serverURL":"http://x","model":"m","think":"yes"}}"#)
+        guard case .loaded(let s) = t.file.load() else { Issue.record("expected loaded"); return }
+        #expect(s.ai == AISettings(backend: nil, serverURL: "http://x", model: "m", allowsThinking: true))
+    }
+
+    @Test func writesAISettingsKeepingOtherKeys() throws {
+        let t = try Temp()
+        try t.put(#"{"folders":{"reopen":false},"ai":{"backend":"onDevice","extra":1}}"#)
+        try t.file.write(AISettings(backend: .server, serverURL: "http://h:1", model: "m", allowsThinking: false))
+        var json = try t.json()
+        var ai = try #require(json["ai"] as? [String: Any])
+        #expect(ai["backend"] as? String == "server")
+        #expect(ai["serverURL"] as? String == "http://h:1")
+        #expect(ai["model"] as? String == "m")
+        #expect(ai["think"] as? Bool == false)
+        #expect(ai["extra"] as? Int == 1)
+        #expect((json["folders"] as? [String: Any])?["reopen"] as? Bool == false)
+        try t.file.write(AISettings(backend: nil, serverURL: "", model: "", allowsThinking: true))
+        json = try t.json()
+        ai = try #require(json["ai"] as? [String: Any])
+        #expect(ai["backend"] == nil)
+        #expect(ai["think"] as? Bool == true)
+    }
+
+    @Test func tempFileIsBornWithTheTargetsMode() throws {
+        let t = try Temp()
+        try t.put("{}")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: t.path)
+        let temp = try SettingsFile.makeTempFile(contents: Data("secret".utf8), inFolder: t.base, matchingModeOf: t.path)
+        defer { try? FileManager.default.removeItem(atPath: temp) }
+        let mode = try FileManager.default.attributesOfItem(atPath: temp)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: temp)) == Data("secret".utf8))
+
+        let plain = try SettingsFile.makeTempFile(contents: Data(), inFolder: t.base, matchingModeOf: t.base + "/missing.json")
+        defer { try? FileManager.default.removeItem(atPath: plain) }
+        let plainMode = try #require(FileManager.default.attributesOfItem(atPath: plain)[.posixPermissions] as? Int)
+        #expect(plainMode & 0o600 == 0o600)
+    }
+
+    @Test func tempFileIsOpenedWithTheTargetsModeBeforeAnyContents() throws {
+        let t = try Temp()
+        try t.put("{}")
+        for mode: mode_t in [0o600, 0o664, 0o666, 0o640, 0o4644, 0o1644] {
+            try FileManager.default.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: t.path)
+            let (fd, temp) = try SettingsFile.openTempFile(inFolder: t.base, matchingModeOf: t.path)
+            defer { close(fd); unlink(temp) }
+            var info = stat()
+            #expect(fstat(fd, &info) == 0)
+            #expect(info.st_size == 0)
+            #expect(info.st_mode & 0o7777 == mode & 0o777)
+        }
+        // No target: the umask applies. Read it off a scratch file, never by changing it.
+        let scratch = t.base + "/scratch"
+        let probe = open(scratch, O_WRONLY | O_CREAT | O_EXCL, 0o666)
+        defer { close(probe); unlink(scratch) }
+        var expected = stat()
+        #expect(fstat(probe, &expected) == 0)
+        let (fd, temp) = try SettingsFile.openTempFile(inFolder: t.base, matchingModeOf: t.base + "/missing")
+        defer { close(fd); unlink(temp) }
+        var info = stat()
+        #expect(fstat(fd, &info) == 0)
+        #expect(info.st_mode & 0o7777 == expected.st_mode & 0o7777)
+    }
+
+    @Test func writeKeepsA0600File0600() throws {
+        let t = try Temp()
+        try t.put("{}")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: t.path)
+        try t.file.write(AISettings(backend: .onDevice, serverURL: "", model: "", allowsThinking: true))
+        #expect(try FileManager.default.attributesOfItem(atPath: t.path)[.posixPermissions] as? Int == 0o600)
+    }
 }
 
 @Suite struct AppearanceModeTests {

@@ -17,6 +17,8 @@ public enum WindowShortcut: Equatable, Sendable {
     case quickOpen
     /// Cmd+,: open the Settings window, or bring it to the front.
     case settings
+    /// Cmd+Shift+P: proofread the editor's buffer, or its visual selection.
+    case proofread
 
     public struct Modifiers: OptionSet, Sendable {
         public let rawValue: Int
@@ -31,7 +33,8 @@ public enum WindowShortcut: Equatable, Sendable {
     /// Digits and brackets match `keyCode`, the physical key (a macOS virtual
     /// key code), so Cmd+Shift+1 matches whatever character Shift+1 types.
     /// Letters and the comma match `characters`, the typed character
-    /// (`charactersIgnoringModifiers`), so Cmd+Shift+F is the key that types
+    /// (`charactersIgnoringModifiers`), so Cmd+Shift+F (and Cmd+Shift+O,
+    /// Cmd+Shift+P) is the key that types
     /// F in the user's layout: on Dvorak the physical F key types U, and
     /// matching it there would take Cmd+Shift+U instead.
     public init?(keyCode: UInt16, characters: String?, modifiers: Modifiers) {
@@ -45,6 +48,7 @@ public enum WindowShortcut: Equatable, Sendable {
             switch (characters?.lowercased(), modifiers) {
             case ("f", [.command, .shift]): self = .search
             case ("o", [.command, .shift]): self = .quickOpen
+            case ("p", [.command, .shift]): self = .proofread
             case (",", [.command]): self = .settings
             default: return nil
             }

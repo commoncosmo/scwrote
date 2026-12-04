@@ -1,6 +1,6 @@
 import AppKit
 
-/// App and Window menus, so Cmd+Q, Cmd+H and Cmd+W work. No Edit menu: copy
+/// App, View, AI and Window menus, so Cmd+Q, Cmd+H and Cmd+W work. No Edit menu: copy
 /// and paste are Ghostty key bindings (Cmd+C / Cmd+V) handled by the terminal.
 enum MainMenu {
     @MainActor
@@ -37,13 +37,17 @@ enum MainMenu {
         let quickOpen = viewMenu.addItem(withTitle: "Quick Open", action: #selector(EditorWindowController.toggleQuickOpen(_:)), keyEquivalent: "o")
         quickOpen.keyEquivalentModifierMask = [.command, .shift]
 
+        let aiMenu = NSMenu(title: "AI")
+        let proofread = aiMenu.addItem(withTitle: "Proofread", action: #selector(EditorWindowController.proofread(_:)), keyEquivalent: "p")
+        proofread.keyEquivalentModifierMask = [.command, .shift]
+
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         let mainMenu = NSMenu()
-        for menu in [appMenu, viewMenu, windowMenu] {
+        for menu in [appMenu, viewMenu, aiMenu, windowMenu] {
             mainMenu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
         }
         NSApp.windowsMenu = windowMenu

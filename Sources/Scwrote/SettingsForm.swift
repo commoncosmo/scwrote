@@ -1,7 +1,7 @@
 import ScwroteCore
 import SwiftUI
 
-/// The Settings window's one page. Each control applies and writes its setting
+/// The Settings window's General page. Each control applies and writes its setting
 /// at once; while the file can't be read, a note says why and the controls are
 /// off, so nothing is written over it.
 struct SettingsForm: View {
