@@ -529,8 +529,9 @@ Two kinds of model can do it, chosen on Settings > AI:
   stays on your Mac. The page greys it out, with the reason, when macOS
   doesn't offer it.
 - **Model server** uses any server with an OpenAI-style API (Ollama, llama.cpp,
-  vLLM, LM Studio). Give its address (`http://jethro:11434`; `host:port` works,
-  and `/v1` is added), then pick a model from the list it returns. Ollama's
+  vLLM, LM Studio). Give its address (`http://localhost:11434`; `host:port`
+  works, and leave off `/v1`, which is added), press Verify or Return to
+  connect, then pick a model from the list it returns. Ollama's
   cloud models are marked "(cloud)". The key is optional, for servers that
   need one. It's kept in your login Keychain, as a generic password under
   service `scwrote` with the server's normalized address as account, and never

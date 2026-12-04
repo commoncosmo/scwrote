@@ -68,10 +68,7 @@ struct AISettingsPage: View {
             }
             if backend == .server {
                 Section("Model server") {
-                    TextField("Server address", text: $addressText, prompt: Text("http://jethro:11434"))
-                        .focused($addressHasFocus)
-                        .onSubmit(commitAddress)
-                        .disabled(isOff)
+                    addressRow
                     modelRow
                     VStack(alignment: .leading, spacing: 4) {
                         SecureField("Key", text: $keyText, prompt: Text("Optional"))
@@ -129,6 +126,33 @@ struct AISettingsPage: View {
         let isServer: Bool
     }
 
+    // MARK: The address row
+
+    /// The address field, with Verify (Return does the same) to connect and
+    /// list the server's models. The example sits under the field, not in it,
+    /// so an empty field never looks filled in.
+    @ViewBuilder private var addressRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                TextField("Server address", text: $addressText, prompt: Text("Enter an address"))
+                    .focused($addressHasFocus)
+                    .onSubmit(verifyAddress)
+                    .disabled(isOff)
+                Button("Verify", action: verifyAddress)
+                    .help("Connect to the server and list its models")
+                    .disabled(isOff || typedAddress.isEmpty || isLoading)
+            }
+            // Verbatim, so the example isn't turned into a link.
+            Text(verbatim: "For example, http://localhost:11434. Leave off /v1; scwrote adds it.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var typedAddress: String {
+        addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     // MARK: The model row
 
     @ViewBuilder private var modelRow: some View {
@@ -161,6 +185,10 @@ struct AISettingsPage: View {
     }
 
     private var statusLine: String? {
+        // Typed but not yet verified: say how to connect.
+        if !typedAddress.isEmpty, typedAddress != ai.serverURL {
+            return "Press Verify to connect and list the server's models."
+        }
         if ai.serverURL.trimmingCharacters(in: .whitespaces).isEmpty { return nil }
         if address == nil { return "That isn't an http or https address." }
         switch listing {
@@ -227,8 +255,19 @@ struct AISettingsPage: View {
     }
 
     private func commitAddress() {
-        let typed = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = typedAddress
         write { $0.serverURL = typed }
+    }
+
+    /// Verify and Return: commits the typed address, which lists the models
+    /// for a new one; an unchanged address is listed again, so Verify always
+    /// checks the server now.
+    private func verifyAddress() {
+        if typedAddress == ai.serverURL {
+            refreshes += 1
+        } else {
+            commitAddress()
+        }
     }
 
     /// Writes the key field to the Keychain for its address (an empty field
